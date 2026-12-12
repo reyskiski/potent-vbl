@@ -4430,6 +4430,9 @@ local function installBallHook()
 		return callback
 	end
 	local okWrap, wrapper = pcall(wrap, function(self, ...)
+		if App.dead then
+			return ballHookState.original(self, ...)
+		end
 		local method = namecall()
 		if (method == "InvokeServer" or method == "FireServer") then
 			if env.checker and env.checker() then
@@ -4458,7 +4461,12 @@ local function installBallHook()
 			elseif serve and self == serve then
 				local power = servePowerValue()
 				if power then
-					return ballHookState.original(self, select(1, ...), power)
+					local args = table.pack(...)
+					args[2] = power
+					if args.n < 2 then
+						args.n = 2
+					end
+					return ballHookState.original(self, table.unpack(args, 1, args.n))
 				end
 			end
 		end
