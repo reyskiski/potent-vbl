@@ -55,7 +55,7 @@ end
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 -- Constants.
-local VERSION = "1.2.4"
+local VERSION = "1.2.5"
 local CONFIG_FILE = "potent_volleyball_legends.json"
 local TABS = {
 	{ key = "combat", labelKey = "tab.combat", icon = "⚔" },
@@ -3791,2345 +3791,2386 @@ connect(UserInputService.InputEnded, function(input)
 	end
 end)
 
--- Tabs and shared game helpers.
-local function getTab(key)
-	for _, tab in ipairs(App.tabs) do
-		if tab.key == key then
-			return tab
+-- Tabs and shared helpers live in a factory: Roblox caps a function at 200
+-- registers and the main chunk is already close to that. Everything the
+-- feature stage needs is returned in one table.
+local core = (function()
+	-- Tabs and shared game helpers.
+	local function getTab(key)
+		for _, tab in ipairs(App.tabs) do
+			if tab.key == key then
+				return tab
+			end
 		end
 	end
-end
 
-local combatTab = getTab("combat")
-local visualsTab = getTab("visuals")
-local utilityTab = getTab("utility")
+	local combatTab = getTab("combat")
+	local visualsTab = getTab("visuals")
+	local utilityTab = getTab("utility")
 
--- Live attributes read by the game's controller package. Power moves are not
--- attribute driven; they are rewritten on the ball remote instead.
-local ATTRIBUTE_BY_FEATURE = {
-	fastDive = "Multiplier_DiveSpeed",
-	jumpPower = "Multiplier_JumpPower",
-	moveSpeed = "Multiplier_Speed",
-}
+	-- Live attributes read by the game's controller package. Power moves are not
+	-- attribute driven; they are rewritten on the ball remote instead.
+	local ATTRIBUTE_BY_FEATURE = {
+		fastDive = "Multiplier_DiveSpeed",
+		jumpPower = "Multiplier_JumpPower",
+		moveSpeed = "Multiplier_Speed",
+	}
 
--- Old names from earlier builds; reset so they cannot stack with the live ones.
-local LEGACY_ATTRIBUTES = {
-	"GameSpikePowerMultiplier",
-	"GameDiveSpeedMultiplier",
-	"GameJumpPowerMultiplier",
-	"GameSpeedMultiplier",
-	"GameServePowerMultiplier",
-	"GameSetPowerMultiplier",
-	"GameBumpPowerMultiplier",
-	"GameBlockPowerMultiplier",
-	"GameTiltPowerMultiplier",
-}
+	-- Old names from earlier builds; reset so they cannot stack with the live ones.
+	local LEGACY_ATTRIBUTES = {
+		"GameSpikePowerMultiplier",
+		"GameDiveSpeedMultiplier",
+		"GameJumpPowerMultiplier",
+		"GameSpeedMultiplier",
+		"GameServePowerMultiplier",
+		"GameSetPowerMultiplier",
+		"GameBumpPowerMultiplier",
+		"GameBlockPowerMultiplier",
+		"GameTiltPowerMultiplier",
+	}
 
--- Safety caps applied while safe mode is enabled.
-local SAFE_MULTIPLIER_CAP = 3
-local SAFE_CAP_BY_ATTRIBUTE = {
-	Multiplier_Speed = 1.75,
-	Multiplier_JumpPower = 2,
-	Multiplier_DiveSpeed = 2.5,
-}
+	-- Safety caps applied while safe mode is enabled.
+	local SAFE_MULTIPLIER_CAP = 3
+	local SAFE_CAP_BY_ATTRIBUTE = {
+		Multiplier_Speed = 1.75,
+		Multiplier_JumpPower = 2,
+		Multiplier_DiveSpeed = 2.5,
+	}
 
--- The game reads these from the player; mirror them onto the character too so
--- a character-scoped read still sees the boost.
-local function setBoost(attribute, value)
-	if App.safeMode and type(value) == "number" then
-		value = math.min(value, SAFE_CAP_BY_ATTRIBUTE[attribute] or SAFE_MULTIPLIER_CAP)
-	end
-	pcall(function()
-		localPlayer:SetAttribute(attribute, value)
-	end)
-	local character = localPlayer.Character
-	if character then
+	-- The game reads these from the player; mirror them onto the character too so
+	-- a character-scoped read still sees the boost.
+	local function setBoost(attribute, value)
+		if App.safeMode and type(value) == "number" then
+			value = math.min(value, SAFE_CAP_BY_ATTRIBUTE[attribute] or SAFE_MULTIPLIER_CAP)
+		end
 		pcall(function()
-			character:SetAttribute(attribute, value)
+			localPlayer:SetAttribute(attribute, value)
 		end)
-		local humanoid = character:FindFirstChildOfClass("Humanoid")
-		if humanoid then
+		local character = localPlayer.Character
+		if character then
 			pcall(function()
-				humanoid:SetAttribute(attribute, value)
+				character:SetAttribute(attribute, value)
 			end)
+			local humanoid = character:FindFirstChildOfClass("Humanoid")
+			if humanoid then
+				pcall(function()
+					humanoid:SetAttribute(attribute, value)
+				end)
+			end
 		end
 	end
-end
 
-local function resetBoosts()
-	for _, attribute in pairs(ATTRIBUTE_BY_FEATURE) do
-		setBoost(attribute, 1)
+	local function resetBoosts()
+		for _, attribute in pairs(ATTRIBUTE_BY_FEATURE) do
+			setBoost(attribute, 1)
+		end
+		for _, attribute in ipairs(LEGACY_ATTRIBUTES) do
+			setBoost(attribute, 1)
+		end
 	end
-	for _, attribute in ipairs(LEGACY_ATTRIBUTES) do
-		setBoost(attribute, 1)
-	end
-end
 
--- Direct humanoid writes are the fallback when the game ignores attributes.
-local movementState = {
-	humanoid = nil,
-	baseWalk = 16,
-	baseJumpPower = 50,
-	baseJumpHeight = 7.2,
-	appliedWalk = nil,
-	appliedJumpPower = nil,
-	appliedJumpHeight = nil,
-}
+	-- Direct humanoid writes are the fallback when the game ignores attributes.
+	local movementState = {
+		humanoid = nil,
+		baseWalk = 16,
+		baseJumpPower = 50,
+		baseJumpHeight = 7.2,
+		appliedWalk = nil,
+		appliedJumpPower = nil,
+		appliedJumpHeight = nil,
+	}
 
-local function resetMovementBase()
-	movementState.humanoid = nil
-	movementState.appliedWalk = nil
-	movementState.appliedJumpPower = nil
-	movementState.appliedJumpHeight = nil
-end
-
-local function applyMovement()
-	local character = localPlayer.Character
-	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if not humanoid or humanoid.Health <= 0 then
-		return
-	end
-	if movementState.humanoid ~= humanoid then
-		movementState.humanoid = humanoid
-		movementState.baseWalk = humanoid.WalkSpeed > 0 and humanoid.WalkSpeed or 16
-		movementState.baseJumpPower = humanoid.JumpPower > 0 and humanoid.JumpPower or 50
-		movementState.baseJumpHeight = humanoid.JumpHeight > 0 and humanoid.JumpHeight or 7.2
+	local function resetMovementBase()
+		movementState.humanoid = nil
 		movementState.appliedWalk = nil
 		movementState.appliedJumpPower = nil
 		movementState.appliedJumpHeight = nil
 	end
 
-	local speedFeature = App.featureById.moveSpeed
-	if speedFeature and speedFeature.enabled and humanoid.WalkSpeed > 0.01 then
-		local multiplier = speedFeature.values.multiplier or 1.5
-		if App.safeMode then
-			multiplier = math.min(multiplier, 1.75)
+	local function applyMovement()
+		local character = localPlayer.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if not humanoid or humanoid.Health <= 0 then
+			return
 		end
-		local target = movementState.baseWalk * multiplier
-		if math.abs(humanoid.WalkSpeed - target) > 0.05 then
-			pcall(function()
-				humanoid.WalkSpeed = target
-			end)
+		if movementState.humanoid ~= humanoid then
+			movementState.humanoid = humanoid
+			movementState.baseWalk = humanoid.WalkSpeed > 0 and humanoid.WalkSpeed or 16
+			movementState.baseJumpPower = humanoid.JumpPower > 0 and humanoid.JumpPower or 50
+			movementState.baseJumpHeight = humanoid.JumpHeight > 0 and humanoid.JumpHeight or 7.2
+			movementState.appliedWalk = nil
+			movementState.appliedJumpPower = nil
+			movementState.appliedJumpHeight = nil
 		end
-		movementState.appliedWalk = target
-	elseif movementState.appliedWalk then
-		if math.abs(humanoid.WalkSpeed - movementState.appliedWalk) < 0.1 then
+
+		local speedFeature = App.featureById.moveSpeed
+		if speedFeature and speedFeature.enabled and humanoid.WalkSpeed > 0.01 then
+			local multiplier = speedFeature.values.multiplier or 1.5
+			if App.safeMode then
+				multiplier = math.min(multiplier, 1.75)
+			end
+			local target = movementState.baseWalk * multiplier
+			if math.abs(humanoid.WalkSpeed - target) > 0.05 then
+				pcall(function()
+					humanoid.WalkSpeed = target
+				end)
+			end
+			movementState.appliedWalk = target
+		elseif movementState.appliedWalk then
+			if math.abs(humanoid.WalkSpeed - movementState.appliedWalk) < 0.1 then
+				pcall(function()
+					humanoid.WalkSpeed = movementState.baseWalk
+				end)
+			end
+			movementState.appliedWalk = nil
+		end
+
+		local jumpFeature = App.featureById.jumpPower
+		if jumpFeature and jumpFeature.enabled then
+			local multiplier = jumpFeature.values.multiplier or 1.4
+			if App.safeMode then
+				multiplier = math.min(multiplier, 2)
+			end
+			if humanoid.UseJumpPower then
+				local target = movementState.baseJumpPower * multiplier
+				if math.abs(humanoid.JumpPower - target) > 0.05 then
+					pcall(function()
+						humanoid.JumpPower = target
+					end)
+				end
+				movementState.appliedJumpPower = target
+			else
+				local target = movementState.baseJumpHeight * multiplier
+				if math.abs(humanoid.JumpHeight - target) > 0.05 then
+					pcall(function()
+						humanoid.JumpHeight = target
+					end)
+				end
+				movementState.appliedJumpHeight = target
+			end
+		else
+			if movementState.appliedJumpPower then
+				if math.abs(humanoid.JumpPower - movementState.appliedJumpPower) < 0.1 then
+					pcall(function()
+						humanoid.JumpPower = movementState.baseJumpPower
+					end)
+				end
+				movementState.appliedJumpPower = nil
+			end
+			if movementState.appliedJumpHeight then
+				if math.abs(humanoid.JumpHeight - movementState.appliedJumpHeight) < 0.1 then
+					pcall(function()
+						humanoid.JumpHeight = movementState.baseJumpHeight
+					end)
+				end
+				movementState.appliedJumpHeight = nil
+			end
+		end
+	end
+
+	local function restoreMovement()
+		if movementState.humanoid and movementState.humanoid.Parent then
 			pcall(function()
-				humanoid.WalkSpeed = movementState.baseWalk
+				movementState.humanoid.WalkSpeed = movementState.baseWalk
+				movementState.humanoid.JumpPower = movementState.baseJumpPower
+				movementState.humanoid.JumpHeight = movementState.baseJumpHeight
 			end)
 		end
 		movementState.appliedWalk = nil
+		movementState.appliedJumpPower = nil
+		movementState.appliedJumpHeight = nil
 	end
 
-	local jumpFeature = App.featureById.jumpPower
-	if jumpFeature and jumpFeature.enabled then
-		local multiplier = jumpFeature.values.multiplier or 1.4
-		if App.safeMode then
-			multiplier = math.min(multiplier, 2)
-		end
-		if humanoid.UseJumpPower then
-			local target = movementState.baseJumpPower * multiplier
-			if math.abs(humanoid.JumpPower - target) > 0.05 then
-				pcall(function()
-					humanoid.JumpPower = target
-				end)
-			end
-			movementState.appliedJumpPower = target
-		else
-			local target = movementState.baseJumpHeight * multiplier
-			if math.abs(humanoid.JumpHeight - target) > 0.05 then
-				pcall(function()
-					humanoid.JumpHeight = target
-				end)
-			end
-			movementState.appliedJumpHeight = target
-		end
-	else
-		if movementState.appliedJumpPower then
-			if math.abs(humanoid.JumpPower - movementState.appliedJumpPower) < 0.1 then
-				pcall(function()
-					humanoid.JumpPower = movementState.baseJumpPower
-				end)
-			end
-			movementState.appliedJumpPower = nil
-		end
-		if movementState.appliedJumpHeight then
-			if math.abs(humanoid.JumpHeight - movementState.appliedJumpHeight) < 0.1 then
-				pcall(function()
-					humanoid.JumpHeight = movementState.baseJumpHeight
-				end)
-			end
-			movementState.appliedJumpHeight = nil
-		end
-	end
-end
+	-- Hitboxes live under ReplicatedStorage.Assets.Hitboxes.
+	local hitboxOriginals = {}
 
-local function restoreMovement()
-	if movementState.humanoid and movementState.humanoid.Parent then
-		pcall(function()
-			movementState.humanoid.WalkSpeed = movementState.baseWalk
-			movementState.humanoid.JumpPower = movementState.baseJumpPower
-			movementState.humanoid.JumpHeight = movementState.baseJumpHeight
+	local function getHitboxRoot()
+		local assets = ReplicatedStorage:FindFirstChild("Assets")
+		return assets and assets:FindFirstChild("Hitboxes")
+	end
+
+	local function collectHitboxParts()
+		local entries = {}
+		local root = getHitboxRoot()
+		if not root then
+			return entries
+		end
+		for _, folder in ipairs(root:GetChildren()) do
+			local part = folder:FindFirstChild("Part")
+			if part and part:IsA("BasePart") then
+				entries[#entries + 1] = {
+					name = string.lower(folder.Name),
+					label = folder.Name,
+					part = part,
+				}
+			end
+		end
+		table.sort(entries, function(a, b)
+			return a.label < b.label
 		end)
-	end
-	movementState.appliedWalk = nil
-	movementState.appliedJumpPower = nil
-	movementState.appliedJumpHeight = nil
-end
-
--- Hitboxes live under ReplicatedStorage.Assets.Hitboxes.
-local hitboxOriginals = {}
-
-local function getHitboxRoot()
-	local assets = ReplicatedStorage:FindFirstChild("Assets")
-	return assets and assets:FindFirstChild("Hitboxes")
-end
-
-local function collectHitboxParts()
-	local entries = {}
-	local root = getHitboxRoot()
-	if not root then
 		return entries
 	end
-	for _, folder in ipairs(root:GetChildren()) do
-		local part = folder:FindFirstChild("Part")
-		if part and part:IsA("BasePart") then
-			entries[#entries + 1] = {
-				name = string.lower(folder.Name),
-				label = folder.Name,
-				part = part,
-			}
-		end
-	end
-	table.sort(entries, function(a, b)
-		return a.label < b.label
-	end)
-	return entries
-end
 
-local function applyHitboxes()
-	local feature = App.featureById.hitboxExtender
-	if not feature or not feature.enabled then
-		return
-	end
-	local multiplier = feature.values.size or 1.6
-	local move = feature.values.move or "all"
-	for _, entry in ipairs(collectHitboxParts()) do
-		if hitboxOriginals[entry.part] == nil then
-			hitboxOriginals[entry.part] = entry.part.Size
+	local function applyHitboxes()
+		local feature = App.featureById.hitboxExtender
+		if not feature or not feature.enabled then
+			return
 		end
-		local base = hitboxOriginals[entry.part]
-		if move == "all" or entry.name == string.lower(move) then
-			entry.part.Size = Vector3.new(
-				math.min(base.X * multiplier, 512),
-				math.min(base.Y * multiplier, 512),
-				math.min(base.Z * multiplier, 512)
-			)
-		else
-			entry.part.Size = base
-		end
-	end
-end
-
-local function restoreHitboxes()
-	for part, size in pairs(hitboxOriginals) do
-		if part and part.Parent then
-			pcall(function()
-				part.Size = size
-			end)
-		end
-	end
-	hitboxOriginals = {}
-end
-
--- Template hitboxes live outside Workspace, so adornments never render. The
--- viewer draws projected wireframes instead, updated every frame.
-local updateHitboxViewer
-
--- Ball lookup and serve remote.
-local function getBall()
-	for _, object in ipairs(Workspace:GetChildren()) do
-		if string.find(object.Name, "CLIENT_BALL_", 1, true) == 1 then
-			if object:IsA("BasePart") then
-				return object, object
+		local multiplier = feature.values.size or 1.6
+		local move = feature.values.move or "all"
+		for _, entry in ipairs(collectHitboxParts()) do
+			if hitboxOriginals[entry.part] == nil then
+				hitboxOriginals[entry.part] = entry.part.Size
 			end
-			local primary = object.PrimaryPart
-				or object:FindFirstChild("Sphere.001")
-				or object:FindFirstChild("Cube.001")
-				or object:FindFirstChildWhichIsA("BasePart")
-			if primary then
-				return object, primary
+			local base = hitboxOriginals[entry.part]
+			if move == "all" or entry.name == string.lower(move) then
+				entry.part.Size = Vector3.new(
+					math.min(base.X * multiplier, 512),
+					math.min(base.Y * multiplier, 512),
+					math.min(base.Z * multiplier, 512)
+				)
+			else
+				entry.part.Size = base
 			end
 		end
 	end
-	return nil, nil
-end
 
--- Net plane used by auto block.
-local netCache = { nextScan = 0 }
-
-local function findNetPart()
-	if netCache.part and netCache.part.Parent then
-		return netCache.part
-	end
-	local now = os.clock()
-	if now < netCache.nextScan then
-		return nil
-	end
-	netCache.nextScan = now + 3
-
-	local found
-	for _, name in ipairs({ "Net", "VolleyballNet", "NetPart", "NetMesh", "NetCollision" }) do
-		found = Workspace:FindFirstChild(name, true)
-		if found then
-			break
+	local function restoreHitboxes()
+		for part, size in pairs(hitboxOriginals) do
+			if part and part.Parent then
+				pcall(function()
+					part.Size = size
+				end)
+			end
 		end
+		hitboxOriginals = {}
 	end
-	if not found then
-		local court = Workspace:FindFirstChild("Court", true)
-		if court then
-			for _, descendant in ipairs(court:GetDescendants()) do
+
+	-- Template hitboxes live outside Workspace, so adornments never render. The
+	-- viewer draws projected wireframes instead, updated every frame.
+	local updateHitboxViewer
+
+	-- Ball lookup and serve remote.
+	local function getBall()
+		for _, object in ipairs(Workspace:GetChildren()) do
+			if string.find(object.Name, "CLIENT_BALL_", 1, true) == 1 then
+				if object:IsA("BasePart") then
+					return object, object
+				end
+				local primary = object.PrimaryPart
+					or object:FindFirstChild("Sphere.001")
+					or object:FindFirstChild("Cube.001")
+					or object:FindFirstChildWhichIsA("BasePart")
+				if primary then
+					return object, primary
+				end
+			end
+		end
+		return nil, nil
+	end
+
+	-- Net plane used by auto block.
+	local netCache = { nextScan = 0 }
+
+	local function findNetPart()
+		if netCache.part and netCache.part.Parent then
+			return netCache.part
+		end
+		local now = os.clock()
+		if now < netCache.nextScan then
+			return nil
+		end
+		netCache.nextScan = now + 3
+
+		local found
+		for _, name in ipairs({ "Net", "VolleyballNet", "NetPart", "NetMesh", "NetCollision" }) do
+			found = Workspace:FindFirstChild(name, true)
+			if found then
+				break
+			end
+		end
+		if not found then
+			local court = Workspace:FindFirstChild("Court", true)
+			if court then
+				for _, descendant in ipairs(court:GetDescendants()) do
+					if descendant:IsA("BasePart") and string.find(string.lower(descendant.Name), "net", 1, true) then
+						found = descendant
+						break
+					end
+				end
+			end
+		end
+		if not found then
+			for _, descendant in ipairs(Workspace:GetDescendants()) do
 				if descendant:IsA("BasePart") and string.find(string.lower(descendant.Name), "net", 1, true) then
 					found = descendant
 					break
 				end
 			end
 		end
-	end
-	if not found then
-		for _, descendant in ipairs(Workspace:GetDescendants()) do
-			if descendant:IsA("BasePart") and string.find(string.lower(descendant.Name), "net", 1, true) then
-				found = descendant
-				break
+		if not found then
+			return nil
+		end
+
+		local parts = {}
+		if found:IsA("BasePart") then
+			parts[1] = found
+		else
+			for _, descendant in ipairs(found:GetDescendants()) do
+				if descendant:IsA("BasePart") then
+					parts[#parts + 1] = descendant
+				end
 			end
 		end
-	end
-	if not found then
-		return nil
-	end
-
-	local parts = {}
-	if found:IsA("BasePart") then
-		parts[1] = found
-	else
-		for _, descendant in ipairs(found:GetDescendants()) do
-			if descendant:IsA("BasePart") then
-				parts[#parts + 1] = descendant
+		local best
+		local bestScore = -math.huge
+		for _, part in ipairs(parts) do
+			local horizontal = math.max(part.Size.X, part.Size.Z)
+			local score = horizontal - math.abs(part.Size.Y)
+			if score > bestScore then
+				best = part
+				bestScore = score
 			end
 		end
-	end
-	local best
-	local bestScore = -math.huge
-	for _, part in ipairs(parts) do
-		local horizontal = math.max(part.Size.X, part.Size.Z)
-		local score = horizontal - math.abs(part.Size.Y)
-		if score > bestScore then
-			best = part
-			bestScore = score
+		if not best then
+			return nil
 		end
-	end
-	if not best then
-		return nil
+
+		local normal
+		if best.Size.X <= best.Size.Z then
+			normal = best.CFrame.RightVector
+		else
+			normal = best.CFrame.LookVector
+		end
+		normal = Vector3.new(normal.X, 0, normal.Z)
+		if normal.Magnitude < 0.01 then
+			normal = Vector3.new(0, 0, 1)
+		else
+			normal = normal.Unit
+		end
+
+		netCache.part = best
+		netCache.position = best.Position
+		netCache.normal = normal
+		netCache.right = Vector3.new(-normal.Z, 0, normal.X)
+		return best
 	end
 
-	local normal
-	if best.Size.X <= best.Size.Z then
-		normal = best.CFrame.RightVector
-	else
-		normal = best.CFrame.LookVector
-	end
-	normal = Vector3.new(normal.X, 0, normal.Z)
-	if normal.Magnitude < 0.01 then
-		normal = Vector3.new(0, 0, 1)
-	else
-		normal = normal.Unit
+	local function getNetFrame()
+		local part = findNetPart()
+		if not part then
+			return nil
+		end
+		return netCache
 	end
 
-	netCache.part = best
-	netCache.position = best.Position
-	netCache.normal = normal
-	netCache.right = Vector3.new(-normal.Z, 0, normal.X)
-	return best
-end
+	local serveScanCooldown = 0
 
-local function getNetFrame()
-	local part = findNetPart()
-	if not part then
-		return nil
-	end
-	return netCache
-end
+	local function findServeRemote()
+		local cached = App.serveRemote
+		if cached and cached.Parent then
+			return cached
+		end
+		local now = os.clock()
+		if now < serveScanCooldown then
+			return nil
+		end
+		serveScanCooldown = now + 1.5
 
-local serveScanCooldown = 0
+		-- Known Knit path first, then fall back to any Serve remote under GameService.
+		local direct
+		pcall(function()
+			direct = ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit.Services.GameService.RF.Serve
+		end)
+		if direct and (direct:IsA("RemoteFunction") or direct:IsA("RemoteEvent")) then
+			App.serveRemote = direct
+			return direct
+		end
 
-local function findServeRemote()
-	local cached = App.serveRemote
-	if cached and cached.Parent then
-		return cached
-	end
-	local now = os.clock()
-	if now < serveScanCooldown then
-		return nil
-	end
-	serveScanCooldown = now + 1.5
-
-	-- Known Knit path first, then fall back to any Serve remote under GameService.
-	local direct
-	pcall(function()
-		direct = ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit.Services.GameService.RF.Serve
-	end)
-	if direct and (direct:IsA("RemoteFunction") or direct:IsA("RemoteEvent")) then
-		App.serveRemote = direct
-		return direct
-	end
-
-	local packages = ReplicatedStorage:FindFirstChild("Packages")
-	if packages then
-		for _, descendant in ipairs(packages:GetDescendants()) do
+		local packages = ReplicatedStorage:FindFirstChild("Packages")
+		if packages then
+			for _, descendant in ipairs(packages:GetDescendants()) do
+				if descendant.Name == "Serve"
+					and (descendant:IsA("RemoteFunction") or descendant:IsA("RemoteEvent"))
+				then
+					local folder = descendant.Parent
+					local service = folder and folder.Parent
+					if folder and service
+						and folder.Name == "RF"
+						and string.find(service.Name, "GameService", 1, true)
+					then
+						App.serveRemote = descendant
+						return descendant
+					end
+				end
+			end
+		end
+		for _, descendant in ipairs(ReplicatedStorage:GetDescendants()) do
 			if descendant.Name == "Serve"
 				and (descendant:IsA("RemoteFunction") or descendant:IsA("RemoteEvent"))
+				and descendant.Parent
+				and descendant.Parent.Name == "RF"
 			then
-				local folder = descendant.Parent
-				local service = folder and folder.Parent
-				if folder and service
-					and folder.Name == "RF"
-					and string.find(service.Name, "GameService", 1, true)
+				App.serveRemote = descendant
+				return descendant
+			end
+		end
+		return nil
+	end
+
+	local servePowerValue
+
+	local function fireServe()
+		task.spawn(function()
+			local remote = findServeRemote()
+			if not remote then
+				App:Log(tr("log.maxServeFail"))
+				return
+			end
+			local power = servePowerValue() or 0.95
+			local ok = pcall(function()
+				if remote:IsA("RemoteFunction") then
+					remote:InvokeServer(nil, power)
+				else
+					remote:FireServer(nil, power)
+				end
+			end)
+			App:Log(ok and tr("log.maxServe") or tr("log.maxServeFail"))
+		end)
+	end
+
+	App.maxServeZ = true
+
+	-- Ball remotes. Every power feature funnels through one namecall hook so the
+	-- payload is rewritten right before it leaves the client.
+	local lastMoveState = { name = nil, at = 0 }
+	local ballHookState = { installed = false, original = nil }
+	local ballRemoteCache = { interact = nil, hitbox = nil }
+
+	local function getBallRemote(serviceName, remoteName)
+		local field = remoteName == "Interact" and "interact" or "hitbox"
+		local cached = ballRemoteCache[field]
+		if cached and cached.Parent then
+			return cached
+		end
+		local direct
+		pcall(function()
+			direct = ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit.Services[serviceName].RF[remoteName]
+		end)
+		if direct and (direct:IsA("RemoteFunction") or direct:IsA("RemoteEvent")) then
+			ballRemoteCache[field] = direct
+			return direct
+		end
+		local packages = ReplicatedStorage:FindFirstChild("Packages")
+		if packages then
+			for _, descendant in ipairs(packages:GetDescendants()) do
+				if descendant.Name == remoteName
+					and (descendant:IsA("RemoteFunction") or descendant:IsA("RemoteEvent"))
+					and descendant.Parent
+					and descendant.Parent.Name == "RF"
+					and descendant.Parent.Parent
+					and descendant.Parent.Parent.Name == serviceName
 				then
-					App.serveRemote = descendant
+					ballRemoteCache[field] = descendant
 					return descendant
 				end
 			end
 		end
-	end
-	for _, descendant in ipairs(ReplicatedStorage:GetDescendants()) do
-		if descendant.Name == "Serve"
-			and (descendant:IsA("RemoteFunction") or descendant:IsA("RemoteEvent"))
-			and descendant.Parent
-			and descendant.Parent.Name == "RF"
-		then
-			App.serveRemote = descendant
-			return descendant
-		end
-	end
-	return nil
-end
-
-local servePowerValue
-
-local function fireServe()
-	task.spawn(function()
-		local remote = findServeRemote()
-		if not remote then
-			App:Log(tr("log.maxServeFail"))
-			return
-		end
-		local power = servePowerValue() or 0.95
-		local ok = pcall(function()
-			if remote:IsA("RemoteFunction") then
-				remote:InvokeServer(nil, power)
-			else
-				remote:FireServer(nil, power)
-			end
-		end)
-		App:Log(ok and tr("log.maxServe") or tr("log.maxServeFail"))
-	end)
-end
-
-App.maxServeZ = true
-
--- Ball remotes. Every power feature funnels through one namecall hook so the
--- payload is rewritten right before it leaves the client.
-local lastMoveState = { name = nil, at = 0 }
-local ballHookState = { installed = false, original = nil }
-local ballRemoteCache = { interact = nil, hitbox = nil }
-
-local function getBallRemote(serviceName, remoteName)
-	local field = remoteName == "Interact" and "interact" or "hitbox"
-	local cached = ballRemoteCache[field]
-	if cached and cached.Parent then
-		return cached
-	end
-	local direct
-	pcall(function()
-		direct = ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit.Services[serviceName].RF[remoteName]
-	end)
-	if direct and (direct:IsA("RemoteFunction") or direct:IsA("RemoteEvent")) then
-		ballRemoteCache[field] = direct
-		return direct
-	end
-	local packages = ReplicatedStorage:FindFirstChild("Packages")
-	if packages then
-		for _, descendant in ipairs(packages:GetDescendants()) do
-			if descendant.Name == remoteName
-				and (descendant:IsA("RemoteFunction") or descendant:IsA("RemoteEvent"))
-				and descendant.Parent
-				and descendant.Parent.Name == "RF"
-				and descendant.Parent.Parent
-				and descendant.Parent.Parent.Name == serviceName
-			then
-				ballRemoteCache[field] = descendant
-				return descendant
-			end
-		end
-	end
-	return nil
-end
-
--- Flat camera direction with a small upward bias, so a low contact still
--- clears the net. dropDegrees tilts the ball down from there.
-local function getAimVector(dropDegrees)
-	local camera = Workspace.CurrentCamera
-	local look = camera and camera.CFrame.LookVector or Vector3.new(0, 0, -1)
-	local flat = Vector3.new(look.X, 0, look.Z)
-	if flat.Magnitude < 0.01 then
-		flat = Vector3.new(0, 0, -1)
-	else
-		flat = flat.Unit
-	end
-	local drop = math.tan(math.rad(math.clamp(dropDegrees or 0, -30, 60)))
-	local y = 0.18 - drop
-	if y < -0.7 then
-		y = -0.7
-	end
-	return (flat + Vector3.new(0, y, 0)).Unit
-end
-
-local function copyPayload(payload)
-	local copy = {}
-	for key, value in pairs(payload) do
-		copy[key] = value
-	end
-	return copy
-end
-
--- The game reads TiltDirection as (±1, 1, 0); A/D picks the curve direction.
-local function tiltFromInput(strength)
-	local left = UserInputService:IsKeyDown(Enum.KeyCode.A)
-	local right = UserInputService:IsKeyDown(Enum.KeyCode.D)
-	if left == right then
 		return nil
 	end
-	return Vector3.new((left and 1 or -1) * strength, 1, 0)
-end
 
-local function rewriteInteract(payload)
-	if type(payload) ~= "table" or type(payload.Move) ~= "string" then
-		return nil
-	end
-	local move = payload.Move
-	lastMoveState.name = string.lower(move)
-	lastMoveState.at = os.clock()
-	local copy = copyPayload(payload)
-	local applied = false
-
-	if move == "Spike" then
-		local spike = App.featureById.fastSpike
-		if spike and spike.enabled then
-			copy.Charge = math.clamp(spike.values.charge or 1, 0, 1)
-			copy.SpecialCharge = 1
-			copy.ClientCanRunSpecial = true
-			copy.LookVector = getAimVector(spike.values.drop or 0)
-			applied = true
+	-- Flat camera direction with a small upward bias, so a low contact still
+	-- clears the net. dropDegrees tilts the ball down from there.
+	local function getAimVector(dropDegrees)
+		local camera = Workspace.CurrentCamera
+		local look = camera and camera.CFrame.LookVector or Vector3.new(0, 0, -1)
+		local flat = Vector3.new(look.X, 0, look.Z)
+		if flat.Magnitude < 0.01 then
+			flat = Vector3.new(0, 0, -1)
+		else
+			flat = flat.Unit
 		end
-		local tilt = App.featureById.tiltPower
-		if tilt and tilt.enabled then
-			local direction = tiltFromInput(tilt.values.strength or 1)
-			if direction then
-				copy.TiltDirection = direction
+		local drop = math.tan(math.rad(math.clamp(dropDegrees or 0, -30, 60)))
+		local y = 0.18 - drop
+		if y < -0.7 then
+			y = -0.7
+		end
+		return (flat + Vector3.new(0, y, 0)).Unit
+	end
+
+	local function copyPayload(payload)
+		local copy = {}
+		for key, value in pairs(payload) do
+			copy[key] = value
+		end
+		return copy
+	end
+
+	-- The game reads TiltDirection as (±1, 1, 0); A/D picks the curve direction.
+	local function tiltFromInput(strength)
+		local left = UserInputService:IsKeyDown(Enum.KeyCode.A)
+		local right = UserInputService:IsKeyDown(Enum.KeyCode.D)
+		if left == right then
+			return nil
+		end
+		return Vector3.new((left and 1 or -1) * strength, 1, 0)
+	end
+
+	local function rewriteInteract(payload)
+		if type(payload) ~= "table" or type(payload.Move) ~= "string" then
+			return nil
+		end
+		local move = payload.Move
+		lastMoveState.name = string.lower(move)
+		lastMoveState.at = os.clock()
+		local copy = copyPayload(payload)
+		local applied = false
+
+		if move == "Spike" then
+			local spike = App.featureById.fastSpike
+			if spike and spike.enabled then
+				copy.Charge = math.clamp(spike.values.charge or 1, 0, 1)
+				copy.SpecialCharge = 1
+				copy.ClientCanRunSpecial = true
+				copy.LookVector = getAimVector(spike.values.drop or 0)
+				applied = true
+			end
+			local tilt = App.featureById.tiltPower
+			if tilt and tilt.enabled then
+				local direction = tiltFromInput(tilt.values.strength or 1)
+				if direction then
+					copy.TiltDirection = direction
+					applied = true
+				end
+			end
+		elseif move == "JumpSet" or move == "Set" then
+			local setFeature = App.featureById.setPower
+			if setFeature and setFeature.enabled then
+				copy.Charge = math.clamp(setFeature.values.charge or 1, 0, 1)
+				copy.SpecialCharge = 0
+				copy.TiltDirection = Vector3.new(0, 1, 0)
+				copy.MoveDirection = Vector3.new(0, 0, 0)
+				local camera = Workspace.CurrentCamera
+				if camera then
+					copy.LookVector = camera.CFrame.LookVector
+				end
+				applied = true
+			end
+		elseif move == "Bump" then
+			local bump = App.featureById.bumpPower
+			if bump and bump.enabled then
+				copy.Charge = 0
+				copy.SpecialCharge = 0
+				copy.TiltDirection = Vector3.new(0, 1, 0)
+				copy.MoveDirection = Vector3.new(0, 0, 0)
+				local camera = Workspace.CurrentCamera
+				if camera then
+					copy.LookVector = camera.CFrame.LookVector
+				end
+				applied = true
+			end
+		elseif move == "Block" then
+			local block = App.featureById.blockPower
+			if block and block.enabled then
+				copy.Charge = 1
+				copy.SpecialCharge = 1
+				copy.ClientCanRunSpecial = true
 				applied = true
 			end
 		end
-	elseif move == "JumpSet" or move == "Set" then
-		local setFeature = App.featureById.setPower
-		if setFeature and setFeature.enabled then
-			copy.Charge = math.clamp(setFeature.values.charge or 1, 0, 1)
-			copy.SpecialCharge = 0
-			copy.TiltDirection = Vector3.new(0, 1, 0)
-			copy.MoveDirection = Vector3.new(0, 0, 0)
-			local camera = Workspace.CurrentCamera
-			if camera then
-				copy.LookVector = camera.CFrame.LookVector
-			end
-			applied = true
-		end
-	elseif move == "Bump" then
-		local bump = App.featureById.bumpPower
-		if bump and bump.enabled then
-			copy.Charge = 0
-			copy.SpecialCharge = 0
-			copy.TiltDirection = Vector3.new(0, 1, 0)
-			copy.MoveDirection = Vector3.new(0, 0, 0)
-			local camera = Workspace.CurrentCamera
-			if camera then
-				copy.LookVector = camera.CFrame.LookVector
-			end
-			applied = true
-		end
-	elseif move == "Block" then
-		local block = App.featureById.blockPower
-		if block and block.enabled then
-			copy.Charge = 1
-			copy.SpecialCharge = 1
-			copy.ClientCanRunSpecial = true
-			applied = true
-		end
+		return applied and copy or nil
 	end
-	return applied and copy or nil
-end
 
-local function rewriteHitbox(payload)
-	if type(payload) ~= "table" or type(payload.Move) ~= "string" then
+	local function rewriteHitbox(payload)
+		if type(payload) ~= "table" or type(payload.Move) ~= "string" then
+			return nil
+		end
+		local copy
+		if payload.Move == "Bump" then
+			local bump = App.featureById.bumpPower
+			if bump and bump.enabled then
+				copy = copyPayload(payload)
+				copy.Charge = 0
+			end
+		elseif payload.Move == "Set" or payload.Move == "JumpSet" then
+			local setFeature = App.featureById.setPower
+			if setFeature and setFeature.enabled then
+				copy = copyPayload(payload)
+				copy.Charge = math.clamp(setFeature.values.charge or 1, 0, 1)
+			end
+		end
+		return copy
+	end
+
+	-- Serve power is the second argument; the game expects 0..1, a huge value
+	-- cancels the serve instead of maxing it.
+	servePowerValue = function()
+		local feature = App.featureById.servePower
+		if feature and feature.enabled then
+			return math.clamp((feature.values.percent or 95) / 100, 0.05, 0.98)
+		end
+		local maxServe = App.featureById.maxServe
+		if maxServe and maxServe.enabled then
+			return 0.95
+		end
 		return nil
 	end
-	local copy
-	if payload.Move == "Bump" then
-		local bump = App.featureById.bumpPower
-		if bump and bump.enabled then
-			copy = copyPayload(payload)
-			copy.Charge = 0
-		end
-	elseif payload.Move == "Set" or payload.Move == "JumpSet" then
-		local setFeature = App.featureById.setPower
-		if setFeature and setFeature.enabled then
-			copy = copyPayload(payload)
-			copy.Charge = math.clamp(setFeature.values.charge or 1, 0, 1)
-		end
-	end
-	return copy
-end
 
--- Serve power is the second argument; the game expects 0..1, a huge value
--- cancels the serve instead of maxing it.
-servePowerValue = function()
-	local feature = App.featureById.servePower
-	if feature and feature.enabled then
-		return math.clamp((feature.values.percent or 95) / 100, 0.05, 0.98)
-	end
-	local maxServe = App.featureById.maxServe
-	if maxServe and maxServe.enabled then
-		return 0.95
-	end
-	return nil
-end
-
-local function installBallHook()
-	if ballHookState.installed then
-		return true
-	end
-	if not (env.hookMeta and env.namecall) then
-		return false
-	end
-	local namecall = env.namecall
-	local interact = getBallRemote("BallService", "Interact")
-	local createHitbox = getBallRemote("BallService", "CreateHitbox")
-	local serve = findServeRemote()
-	if not (interact or createHitbox or serve) then
-		return false
-	end
-	local wrap = env.cclosure or function(callback)
-		return callback
-	end
-	local okWrap, wrapper = pcall(wrap, function(self, ...)
-		if App.dead then
-			return ballHookState.original(self, ...)
-		end
-		local method = namecall()
-		if (method == "InvokeServer" or method == "FireServer") then
-			if env.checker and env.checker() then
-				return ballHookState.original(self, ...)
-			end
-			-- Remotes can finish replicating after the feature was enabled.
-			if not interact then
-				interact = getBallRemote("BallService", "Interact")
-			end
-			if not createHitbox then
-				createHitbox = getBallRemote("BallService", "CreateHitbox")
-			end
-			if not serve then
-				serve = findServeRemote()
-			end
-			if interact and self == interact then
-				local payload = rewriteInteract(select(1, ...))
-				if payload then
-					return ballHookState.original(self, payload, select(2, ...))
-				end
-			elseif createHitbox and self == createHitbox then
-				local payload = rewriteHitbox(select(1, ...))
-				if payload then
-					return ballHookState.original(self, payload, select(2, ...))
-				end
-			elseif serve and self == serve then
-				local power = servePowerValue()
-				if power then
-					local args = table.pack(...)
-					args[2] = power
-					if args.n < 2 then
-						args.n = 2
-					end
-					return ballHookState.original(self, table.unpack(args, 1, args.n))
-				end
-			end
-		end
-		return ballHookState.original(self, ...)
-	end)
-	if not okWrap or type(wrapper) ~= "function" then
-		return false
-	end
-	local ok, original = pcall(env.hookMeta, game, "__namecall", wrapper)
-	if not ok or type(original) ~= "function" or original == wrapper then
-		return false
-	end
-	ballHookState.original = original
-	ballHookState.installed = true
-	App.ballHook = ballHookState
-	return true
-end
-
-local POWER_FEATURE_IDS = {
-	"fastSpike", "setPower", "bumpPower", "blockPower", "tiltPower", "servePower", "maxServe",
-}
-
-local function powerFeatureActive()
-	for _, id in ipairs(POWER_FEATURE_IDS) do
-		local feature = App.featureById[id]
-		if feature and feature.enabled then
+	local function installBallHook()
+		if ballHookState.installed then
 			return true
 		end
-	end
-	return false
-end
-
--- Drawings used by the visuals tab; degrade when the executor has no Drawing library.
-local drawingLib = type(Drawing) == "table" and Drawing or nil
-local drawingReady = drawingLib ~= nil and type(drawingLib.new) == "function"
-local drawingFonts = drawingReady and drawingLib.Fonts or { UI = 0, System = 1, Plex = 2, Monospace = 3 }
-local drawingWarned = false
-local accentDrawings = {}
-
-local function newDrawing(kind, properties)
-	local object
-	if drawingReady then
-		object = drawingLib.new(kind)
-	else
-		if not drawingWarned then
-			drawingWarned = true
-			App:Log(tr("log.noDrawing"))
+		if not (env.hookMeta and env.namecall) then
+			return false
 		end
-		object = setmetatable({ Visible = false }, { __index = function() end })
-	end
-	for property, value in pairs(properties or {}) do
-		object[property] = value
-	end
-	App.drawings[#App.drawings + 1] = object
-	return object
-end
-
-local function newAccentDrawing(kind, properties)
-	properties = properties or {}
-	properties.Color = theme.accent
-	local object = newDrawing(kind, properties)
-	accentDrawings[#accentDrawings + 1] = object
-	return object
-end
-
-onAccent(function(color)
-	for _, drawing in ipairs(accentDrawings) do
-		pcall(function()
-			drawing.Color = color
-		end)
-	end
-end)
-
--- Hitbox viewer. Template parts are never in Workspace, so a projected
--- wireframe grid is used instead of adornments.
-local HITBOX_WIRE_EDGES = {
-	{ 1, 2 }, { 1, 3 }, { 1, 5 }, { 2, 4 }, { 2, 6 }, { 3, 4 },
-	{ 3, 7 }, { 4, 8 }, { 5, 6 }, { 5, 7 }, { 6, 8 }, { 7, 8 },
-}
-local HITBOX_VIEW_DEFAULT_SCALE = 0.1
-local hitboxViewPool = nil
-local hitboxEntryCache = { at = 0, map = {} }
-
-local function wireCorners(center, size)
-	local half = size * 0.5
-	local corners = {}
-	local index = 1
-	for _, x in ipairs({ -1, 1 }) do
-		for _, y in ipairs({ -1, 1 }) do
-			for _, z in ipairs({ -1, 1 }) do
-				corners[index] = center + Vector3.new(half.X * x, half.Y * y, half.Z * z)
-				index = index + 1
+		local namecall = env.namecall
+		local interact = getBallRemote("BallService", "Interact")
+		local createHitbox = getBallRemote("BallService", "CreateHitbox")
+		local serve = findServeRemote()
+		if not (interact or createHitbox or serve) then
+			return false
+		end
+		local wrap = env.cclosure or function(callback)
+			return callback
+		end
+		local okWrap, wrapper = pcall(wrap, function(self, ...)
+			if App.dead then
+				return ballHookState.original(self, ...)
 			end
-		end
-	end
-	return corners
-end
-
-local function getHitboxViewPool()
-	if hitboxViewPool then
-		return hitboxViewPool
-	end
-	local pool = { lines = {} }
-	for index = 1, 12 do
-		pool.lines[index] = newAccentDrawing("Line", {
-			Thickness = 1,
-			Transparency = 0.35,
-			Visible = false,
-		})
-	end
-	pool.label = newDrawing("Text", {
-		Size = 13,
-		Center = true,
-		Outline = true,
-		OutlineColor = Color3.new(0, 0, 0),
-		Color = Color3.fromRGB(235, 240, 250),
-		Font = drawingFonts.Plex,
-		Visible = false,
-	})
-	hitboxViewPool = pool
-	return pool
-end
-
-local function hideHitboxViewer()
-	if not hitboxViewPool then
-		return
-	end
-	for _, line in ipairs(hitboxViewPool.lines) do
-		line.Visible = false
-	end
-	hitboxViewPool.label.Visible = false
-end
-
--- Template folders are rescanned at most once a second; the viewer only needs
--- the selected move's size.
-local function findHitboxEntry(moveName)
-	if not moveName then
-		return nil
-	end
-	local now = os.clock()
-	if now >= hitboxEntryCache.at then
-		hitboxEntryCache.at = now + 1
-		hitboxEntryCache.map = {}
-		for _, entry in ipairs(collectHitboxParts()) do
-			hitboxEntryCache.map[entry.name] = entry
-		end
-	end
-	return hitboxEntryCache.map[string.lower(moveName)]
-		or (string.lower(moveName) == "jumpset" and hitboxEntryCache.map.set)
-		or nil
-end
-
-local function previewMoveName(feature)
-	local choice = feature.values.preview or "auto"
-	if choice ~= "auto" then
-		return choice
-	end
-	if os.clock() - lastMoveState.at <= 2.5 and lastMoveState.name then
-		return lastMoveState.name
-	end
-	return "spike"
-end
-
-updateHitboxViewer = function(camera)
-	local feature = App.featureById.hitboxView
-	if not camera or not feature or not feature.enabled or App.dead then
-		hideHitboxViewer()
-		return
-	end
-	local character = localPlayer.Character
-	local root = character and character:FindFirstChild("HumanoidRootPart")
-	if not root then
-		hideHitboxViewer()
-		return
-	end
-	local entry = findHitboxEntry(previewMoveName(feature))
-	if not entry then
-		hideHitboxViewer()
-		return
-	end
-	local pool = getHitboxViewPool()
-	local scale = math.clamp(feature.values.scale or HITBOX_VIEW_DEFAULT_SCALE, 0.03, 0.5)
-	local size = entry.part.Size * scale
-	local center = root.Position
-	local corners = wireCorners(center, size)
-	local screen = {}
-	for index, corner in ipairs(corners) do
-		local point = camera:WorldToViewportPoint(corner)
-		if point.Z > 0 then
-			screen[index] = Vector2.new(point.X, point.Y)
-		end
-	end
-	for edgeIndex, edge in ipairs(HITBOX_WIRE_EDGES) do
-		local line = pool.lines[edgeIndex]
-		local from = screen[edge[1]]
-		local to = screen[edge[2]]
-		if from and to then
-			line.From = from
-			line.To = to
-			line.Visible = true
-		else
-			line.Visible = false
-		end
-	end
-	local labelPoint = camera:WorldToViewportPoint(center + Vector3.new(0, size.Y * 0.5 + 0.6, 0))
-	if labelPoint.Z > 0 then
-		pool.label.Text = string.format("%s  %.1f x %.1f x %.1f", entry.label, size.X, size.Y, size.Z)
-		pool.label.Position = Vector2.new(labelPoint.X, labelPoint.Y - 6)
-		pool.label.Visible = true
-	else
-		pool.label.Visible = false
-	end
-end
-
-local playerEspPool = {}
-local espDrawings = {}
-
-local function trackEspDrawing(object)
-	espDrawings[#espDrawings + 1] = object
-	return object
-end
-
-local function untrackEspDrawing(object)
-	for index = #espDrawings, 1, -1 do
-		if espDrawings[index] == object then
-			table.remove(espDrawings, index)
-		end
-	end
-end
-
--- Hides every ESP drawing, including ones whose pool registration failed.
-local function hideAllEspDrawings()
-	for _, object in ipairs(espDrawings) do
-		pcall(function()
-			object.Visible = false
-		end)
-	end
-end
-
-local function getPlayerPool(player)
-	local pool = playerEspPool[player]
-	if pool then
-		return pool
-	end
-	local created = {}
-	local ok, built = pcall(function()
-		local lines = {}
-		for index = 1, 4 do
-			local line = newAccentDrawing("Line", {
-				Thickness = 1,
-				Transparency = 0.15,
-				Visible = false,
-			})
-			created[#created + 1] = line
-			lines[index] = line
-		end
-		local name = newDrawing("Text", {
-			Size = 12,
-			Center = true,
-			Outline = true,
-			OutlineColor = Color3.new(0, 0, 0),
-			Color = Color3.new(1, 1, 1),
-			Font = drawingFonts.Plex,
-			Visible = false,
-		})
-		created[#created + 1] = name
-		local distance = newDrawing("Text", {
-			Size = 11,
-			Center = true,
-			Outline = true,
-			OutlineColor = Color3.new(0, 0, 0),
-			Color = Color3.fromRGB(200, 205, 220),
-			Font = drawingFonts.Plex,
-			Visible = false,
-		})
-		created[#created + 1] = distance
-		local tracer = newAccentDrawing("Line", {
-			Thickness = 1,
-			Transparency = 0.35,
-			Visible = false,
-		})
-		created[#created + 1] = tracer
-		local facing = newAccentDrawing("Line", {
-			Thickness = 2,
-			Transparency = 0.2,
-			Visible = false,
-		})
-		created[#created + 1] = facing
-		return {
-			lines = lines,
-			name = name,
-			distance = distance,
-			tracer = tracer,
-			facing = facing,
-		}
-	end)
-	if not ok or not built then
-		for _, object in ipairs(created) do
-			pcall(function()
-				object.Visible = false
-			end)
-			pcall(function()
-				object:Destroy()
-			end)
-		end
-		return nil
-	end
-	for _, object in ipairs(created) do
-		trackEspDrawing(object)
-	end
-	playerEspPool[player] = built
-	return built
-end
-
-local function hidePlayerPool(pool)
-	if not pool then
-		return
-	end
-	for _, line in ipairs(pool.lines) do
-		line.Visible = false
-	end
-	pool.name.Visible = false
-	pool.distance.Visible = false
-	pool.tracer.Visible = false
-	pool.facing.Visible = false
-end
-
--- Free the drawings of players who left so the pool cannot grow forever.
-connect(Players.PlayerRemoving, function(player)
-	local pool = playerEspPool[player]
-	if not pool then
-		return
-	end
-	for _, line in ipairs(pool.lines) do
-		pcall(function()
-			line:Destroy()
-		end)
-		untrackEspDrawing(line)
-	end
-	for _, object in ipairs({ pool.name, pool.distance, pool.tracer, pool.facing }) do
-		pcall(function()
-			object:Destroy()
-		end)
-		untrackEspDrawing(object)
-	end
-	playerEspPool[player] = nil
-end)
-
-local ballMarker = newAccentDrawing("Circle", {
-	Thickness = 1.5,
-	Filled = false,
-	Radius = 10,
-	Transparency = 0.2,
-	Visible = false,
-})
-local ballTracer = newAccentDrawing("Line", {
-	Thickness = 1,
-	Transparency = 0.35,
-	Visible = false,
-})
-local ballLabel = newDrawing("Text", {
-	Size = 12,
-	Center = true,
-	Outline = true,
-	OutlineColor = Color3.new(0, 0, 0),
-	Color = Color3.new(1, 1, 1),
-	Font = drawingFonts.Plex,
-	Visible = false,
-})
-local landingMarker = newAccentDrawing("Circle", {
-	Thickness = 1.5,
-	Filled = false,
-	Radius = 7,
-	Transparency = 0.3,
-	Visible = false,
-})
-local predictLines = {}
-
-local function hideBallDrawings()
-	ballMarker.Visible = false
-	ballTracer.Visible = false
-	ballLabel.Visible = false
-end
-
-local function updatePlayerEsp(camera)
-	local feature = App.featureById.playerEsp
-	if not feature or not feature.enabled or not camera then
-		for _, pool in pairs(playerEspPool) do
-			hidePlayerPool(pool)
-		end
-		hideAllEspDrawings()
-		return
-	end
-	local showNames = feature.values.showNames ~= false
-	local showDistance = feature.values.showDistance ~= false
-	local showTracer = feature.values.showTracer ~= false
-	local showFacing = feature.values.showFacing ~= false
-	local viewport = camera.ViewportSize
-	local used = {}
-
-	for _, player in ipairs(Players:GetPlayers()) do
-		if player ~= localPlayer then
-			local character = player.Character
-			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-			if character and humanoid and humanoid.Health > 0 then
-				local ok, boxCFrame, boxSize = pcall(function()
-					return character:GetBoundingBox()
-				end)
-				if ok and boxCFrame then
-					local centerPoint = camera:WorldToViewportPoint(boxCFrame.Position)
-					local minX, minY = math.huge, math.huge
-					local maxX, maxY = -math.huge, -math.huge
-					local half = boxSize * 0.5
-					local projectedCount = 0
-					if centerPoint.Z > 0 then
-						for _, signX in ipairs({ -1, 1 }) do
-							for _, signY in ipairs({ -1, 1 }) do
-								for _, signZ in ipairs({ -1, 1 }) do
-									local corner = boxCFrame
-										* Vector3.new(half.X * signX, half.Y * signY, half.Z * signZ)
-									local projected = camera:WorldToViewportPoint(corner)
-									if projected.Z > 0 then
-										projectedCount = projectedCount + 1
-										minX = math.min(minX, projected.X)
-										minY = math.min(minY, projected.Y)
-										maxX = math.max(maxX, projected.X)
-										maxY = math.max(maxY, projected.Y)
-									end
-								end
-							end
-						end
+			local method = namecall()
+			if (method == "InvokeServer" or method == "FireServer") then
+				if env.checker and env.checker() then
+					return ballHookState.original(self, ...)
+				end
+				-- Remotes can finish replicating after the feature was enabled.
+				if not interact then
+					interact = getBallRemote("BallService", "Interact")
+				end
+				if not createHitbox then
+					createHitbox = getBallRemote("BallService", "CreateHitbox")
+				end
+				if not serve then
+					serve = findServeRemote()
+				end
+				if interact and self == interact then
+					local payload = rewriteInteract(select(1, ...))
+					if payload then
+						return ballHookState.original(self, payload, select(2, ...))
 					end
-					local valid = projectedCount >= 2
-						and maxX > 0
-						and maxY > 0
-						and minX < viewport.X
-						and minY < viewport.Y
-					if valid then
-						local pool = getPlayerPool(player)
-						if not pool then
-							continue
+				elseif createHitbox and self == createHitbox then
+					local payload = rewriteHitbox(select(1, ...))
+					if payload then
+						return ballHookState.original(self, payload, select(2, ...))
+					end
+				elseif serve and self == serve then
+					local power = servePowerValue()
+					if power then
+						local args = table.pack(...)
+						args[2] = power
+						if args.n < 2 then
+							args.n = 2
 						end
-						used[player] = true
-						local topLeft = Vector2.new(minX, minY)
-						local topRight = Vector2.new(maxX, minY)
-						local bottomRight = Vector2.new(maxX, maxY)
-						local bottomLeft = Vector2.new(minX, maxY)
-						pool.lines[1].From = topLeft
-						pool.lines[1].To = topRight
-						pool.lines[2].From = topRight
-						pool.lines[2].To = bottomRight
-						pool.lines[3].From = bottomRight
-						pool.lines[3].To = bottomLeft
-						pool.lines[4].From = bottomLeft
-						pool.lines[4].To = topLeft
-						for _, line in ipairs(pool.lines) do
-							line.Visible = true
-						end
-						local centerX = (minX + maxX) * 0.5
-						pool.name.Text = player.Name
-						pool.name.Position = Vector2.new(centerX, minY - 16)
-						pool.name.Visible = showNames
-						pool.distance.Text = string.format("%d studs", math.floor((boxCFrame.Position - camera.CFrame.Position).Magnitude))
-						pool.distance.Position = Vector2.new(centerX, maxY + 2)
-						pool.distance.Visible = showDistance
-						pool.tracer.From = Vector2.new(viewport.X * 0.5, viewport.Y)
-						pool.tracer.To = Vector2.new(centerX, maxY)
-						pool.tracer.Visible = showTracer
-						local rootPart = character:FindFirstChild("HumanoidRootPart")
-						local facingVisible = false
-						if showFacing and rootPart then
-							local origin = camera:WorldToViewportPoint(rootPart.Position)
-							local tip = camera:WorldToViewportPoint(rootPart.Position + rootPart.CFrame.LookVector * 4)
-							if origin.Z > 0 and tip.Z > 0 then
-								pool.facing.From = Vector2.new(origin.X, origin.Y)
-								pool.facing.To = Vector2.new(tip.X, tip.Y)
-								facingVisible = true
-							end
-						end
-						pool.facing.Visible = facingVisible
-					else
-						local pool = playerEspPool[player]
-						if pool then
-							hidePlayerPool(pool)
-						end
+						return ballHookState.original(self, table.unpack(args, 1, args.n))
 					end
 				end
 			end
+			return ballHookState.original(self, ...)
+		end)
+		if not okWrap or type(wrapper) ~= "function" then
+			return false
 		end
+		local ok, original = pcall(env.hookMeta, game, "__namecall", wrapper)
+		if not ok or type(original) ~= "function" or original == wrapper then
+			return false
+		end
+		ballHookState.original = original
+		ballHookState.installed = true
+		App.ballHook = ballHookState
+		return true
 	end
 
-	for player, pool in pairs(playerEspPool) do
-		if not used[player] then
-			hidePlayerPool(pool)
-		end
-	end
-end
+	local POWER_FEATURE_IDS = {
+		"fastSpike", "setPower", "bumpPower", "blockPower", "tiltPower", "servePower", "maxServe",
+	}
 
-local function updateBallEsp(camera)
-	local espFeature = App.featureById.ballEsp
-	local predictFeature = App.featureById.ballPredict
-	local showEsp = espFeature and espFeature.enabled
-	local showPredict = predictFeature and predictFeature.enabled
-	local _, part = getBall()
-	if not part or not camera or (not showEsp and not showPredict) then
-		hideBallDrawings()
-		for _, line in ipairs(predictLines) do
+	local function powerFeatureActive()
+		for _, id in ipairs(POWER_FEATURE_IDS) do
+			local feature = App.featureById[id]
+			if feature and feature.enabled then
+				return true
+			end
+		end
+		return false
+	end
+
+	-- Drawings used by the visuals tab; degrade when the executor has no Drawing library.
+	local drawingLib = type(Drawing) == "table" and Drawing or nil
+	local drawingReady = drawingLib ~= nil and type(drawingLib.new) == "function"
+	local drawingFonts = drawingReady and drawingLib.Fonts or { UI = 0, System = 1, Plex = 2, Monospace = 3 }
+	local drawingWarned = false
+	local accentDrawings = {}
+
+	local function newDrawing(kind, properties)
+		local object
+		if drawingReady then
+			object = drawingLib.new(kind)
+		else
+			if not drawingWarned then
+				drawingWarned = true
+				App:Log(tr("log.noDrawing"))
+			end
+			object = setmetatable({ Visible = false }, { __index = function() end })
+		end
+		for property, value in pairs(properties or {}) do
+			object[property] = value
+		end
+		App.drawings[#App.drawings + 1] = object
+		return object
+	end
+
+	local function newAccentDrawing(kind, properties)
+		properties = properties or {}
+		properties.Color = theme.accent
+		local object = newDrawing(kind, properties)
+		accentDrawings[#accentDrawings + 1] = object
+		return object
+	end
+
+	onAccent(function(color)
+		for _, drawing in ipairs(accentDrawings) do
+			pcall(function()
+				drawing.Color = color
+			end)
+		end
+	end)
+
+	-- Hitbox viewer. Template parts are never in Workspace, so a projected
+	-- wireframe grid is used instead of adornments.
+	local HITBOX_WIRE_EDGES = {
+		{ 1, 2 }, { 1, 3 }, { 1, 5 }, { 2, 4 }, { 2, 6 }, { 3, 4 },
+		{ 3, 7 }, { 4, 8 }, { 5, 6 }, { 5, 7 }, { 6, 8 }, { 7, 8 },
+	}
+	local HITBOX_VIEW_DEFAULT_SCALE = 0.1
+	local hitboxViewPool = nil
+	local hitboxEntryCache = { at = 0, map = {} }
+
+	local function wireCorners(center, size)
+		local half = size * 0.5
+		local corners = {}
+		local index = 1
+		for _, x in ipairs({ -1, 1 }) do
+			for _, y in ipairs({ -1, 1 }) do
+				for _, z in ipairs({ -1, 1 }) do
+					corners[index] = center + Vector3.new(half.X * x, half.Y * y, half.Z * z)
+					index = index + 1
+				end
+			end
+		end
+		return corners
+	end
+
+	local function getHitboxViewPool()
+		if hitboxViewPool then
+			return hitboxViewPool
+		end
+		local pool = { lines = {} }
+		for index = 1, 12 do
+			pool.lines[index] = newAccentDrawing("Line", {
+				Thickness = 1,
+				Transparency = 0.35,
+				Visible = false,
+			})
+		end
+		pool.label = newDrawing("Text", {
+			Size = 13,
+			Center = true,
+			Outline = true,
+			OutlineColor = Color3.new(0, 0, 0),
+			Color = Color3.fromRGB(235, 240, 250),
+			Font = drawingFonts.Plex,
+			Visible = false,
+		})
+		hitboxViewPool = pool
+		return pool
+	end
+
+	local function hideHitboxViewer()
+		if not hitboxViewPool then
+			return
+		end
+		for _, line in ipairs(hitboxViewPool.lines) do
 			line.Visible = false
 		end
-		landingMarker.Visible = false
-		return
+		hitboxViewPool.label.Visible = false
 	end
 
-	local viewport = camera.ViewportSize
-	local point = camera:WorldToViewportPoint(part.Position)
-	if showEsp and point.Z > 0 then
-		ballMarker.Position = Vector2.new(point.X, point.Y)
-		ballMarker.Visible = true
-		local showDistance = espFeature.values.showDistance ~= false
-		local showTracer = espFeature.values.showTracer ~= false
-		ballLabel.Text = showDistance
-			and string.format("BALL  %d studs", math.floor((part.Position - camera.CFrame.Position).Magnitude))
-			or "BALL"
-		ballLabel.Position = Vector2.new(point.X, point.Y - 22)
-		ballLabel.Visible = true
-		ballTracer.From = Vector2.new(viewport.X * 0.5, viewport.Y)
-		ballTracer.To = Vector2.new(point.X, point.Y)
-		ballTracer.Visible = showTracer
-	else
-		hideBallDrawings()
-	end
-
-	if not showPredict then
-		for _, line in ipairs(predictLines) do
-			line.Visible = false
+	-- Template folders are rescanned at most once a second; the viewer only needs
+	-- the selected move's size.
+	local function findHitboxEntry(moveName)
+		if not moveName then
+			return nil
 		end
-		landingMarker.Visible = false
-		return
-	end
-
-	local points = {}
-	local position = part.Position
-	local velocity = part.AssemblyLinearVelocity
-	local gravity = Workspace.Gravity
-	local step = 0.1
-	for _ = 1, 22 do
-		points[#points + 1] = position
-		velocity = velocity + Vector3.new(0, -gravity * step, 0)
-		position = position + velocity * step
-		if position.Y <= 1 then
-			points[#points + 1] = position
-			break
+		local now = os.clock()
+		if now >= hitboxEntryCache.at then
+			hitboxEntryCache.at = now + 1
+			hitboxEntryCache.map = {}
+			for _, entry in ipairs(collectHitboxParts()) do
+				hitboxEntryCache.map[entry.name] = entry
+			end
 		end
-	end
-
-	local projected = {}
-	for _, pathPoint in ipairs(points) do
-		local screenPoint = camera:WorldToViewportPoint(pathPoint)
-		projected[#projected + 1] = screenPoint.Z > 0
-			and Vector2.new(screenPoint.X, screenPoint.Y)
+		return hitboxEntryCache.map[string.lower(moveName)]
+			or (string.lower(moveName) == "jumpset" and hitboxEntryCache.map.set)
 			or nil
 	end
 
-	for index = 1, #projected - 1 do
-		local line = predictLines[index]
-		if not line then
-			line = newAccentDrawing("Line", {
-				Thickness = 1,
-				Transparency = 0.45,
+	local function previewMoveName(feature)
+		local choice = feature.values.preview or "auto"
+		if choice ~= "auto" then
+			return choice
+		end
+		if os.clock() - lastMoveState.at <= 2.5 and lastMoveState.name then
+			return lastMoveState.name
+		end
+		return "spike"
+	end
+
+	updateHitboxViewer = function(camera)
+		local feature = App.featureById.hitboxView
+		if not camera or not feature or not feature.enabled or App.dead then
+			hideHitboxViewer()
+			return
+		end
+		local character = localPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not root then
+			hideHitboxViewer()
+			return
+		end
+		local entry = findHitboxEntry(previewMoveName(feature))
+		if not entry then
+			hideHitboxViewer()
+			return
+		end
+		local pool = getHitboxViewPool()
+		local scale = math.clamp(feature.values.scale or HITBOX_VIEW_DEFAULT_SCALE, 0.03, 0.5)
+		local size = entry.part.Size * scale
+		local center = root.Position
+		local corners = wireCorners(center, size)
+		local screen = {}
+		for index, corner in ipairs(corners) do
+			local point = camera:WorldToViewportPoint(corner)
+			if point.Z > 0 then
+				screen[index] = Vector2.new(point.X, point.Y)
+			end
+		end
+		for edgeIndex, edge in ipairs(HITBOX_WIRE_EDGES) do
+			local line = pool.lines[edgeIndex]
+			local from = screen[edge[1]]
+			local to = screen[edge[2]]
+			if from and to then
+				line.From = from
+				line.To = to
+				line.Visible = true
+			else
+				line.Visible = false
+			end
+		end
+		local labelPoint = camera:WorldToViewportPoint(center + Vector3.new(0, size.Y * 0.5 + 0.6, 0))
+		if labelPoint.Z > 0 then
+			pool.label.Text = string.format("%s  %.1f x %.1f x %.1f", entry.label, size.X, size.Y, size.Z)
+			pool.label.Position = Vector2.new(labelPoint.X, labelPoint.Y - 6)
+			pool.label.Visible = true
+		else
+			pool.label.Visible = false
+		end
+	end
+
+	local playerEspPool = {}
+	local espDrawings = {}
+
+	local function trackEspDrawing(object)
+		espDrawings[#espDrawings + 1] = object
+		return object
+	end
+
+	local function untrackEspDrawing(object)
+		for index = #espDrawings, 1, -1 do
+			if espDrawings[index] == object then
+				table.remove(espDrawings, index)
+			end
+		end
+	end
+
+	-- Hides every ESP drawing, including ones whose pool registration failed.
+	local function hideAllEspDrawings()
+		for _, object in ipairs(espDrawings) do
+			pcall(function()
+				object.Visible = false
+			end)
+		end
+	end
+
+	local function getPlayerPool(player)
+		local pool = playerEspPool[player]
+		if pool then
+			return pool
+		end
+		local created = {}
+		local ok, built = pcall(function()
+			local lines = {}
+			for index = 1, 4 do
+				local line = newAccentDrawing("Line", {
+					Thickness = 1,
+					Transparency = 0.15,
+					Visible = false,
+				})
+				created[#created + 1] = line
+				lines[index] = line
+			end
+			local name = newDrawing("Text", {
+				Size = 12,
+				Center = true,
+				Outline = true,
+				OutlineColor = Color3.new(0, 0, 0),
+				Color = Color3.new(1, 1, 1),
+				Font = drawingFonts.Plex,
 				Visible = false,
 			})
-			predictLines[index] = line
+			created[#created + 1] = name
+			local distance = newDrawing("Text", {
+				Size = 11,
+				Center = true,
+				Outline = true,
+				OutlineColor = Color3.new(0, 0, 0),
+				Color = Color3.fromRGB(200, 205, 220),
+				Font = drawingFonts.Plex,
+				Visible = false,
+			})
+			created[#created + 1] = distance
+			local tracer = newAccentDrawing("Line", {
+				Thickness = 1,
+				Transparency = 0.35,
+				Visible = false,
+			})
+			created[#created + 1] = tracer
+			local facing = newAccentDrawing("Line", {
+				Thickness = 2,
+				Transparency = 0.2,
+				Visible = false,
+			})
+			created[#created + 1] = facing
+			return {
+				lines = lines,
+				name = name,
+				distance = distance,
+				tracer = tracer,
+				facing = facing,
+			}
+		end)
+		if not ok or not built then
+			for _, object in ipairs(created) do
+				pcall(function()
+					object.Visible = false
+				end)
+				pcall(function()
+					object:Destroy()
+				end)
+			end
+			return nil
 		end
-		local fromPoint = projected[index]
-		local toPoint = projected[index + 1]
-		if fromPoint and toPoint then
-			line.From = fromPoint
-			line.To = toPoint
-			line.Visible = true
-		else
+		for _, object in ipairs(created) do
+			trackEspDrawing(object)
+		end
+		playerEspPool[player] = built
+		return built
+	end
+
+	local function hidePlayerPool(pool)
+		if not pool then
+			return
+		end
+		for _, line in ipairs(pool.lines) do
 			line.Visible = false
 		end
+		pool.name.Visible = false
+		pool.distance.Visible = false
+		pool.tracer.Visible = false
+		pool.facing.Visible = false
 	end
-	for index = #projected, #predictLines do
-		predictLines[index].Visible = false
+
+	-- Free the drawings of players who left so the pool cannot grow forever.
+	connect(Players.PlayerRemoving, function(player)
+		local pool = playerEspPool[player]
+		if not pool then
+			return
+		end
+		for _, line in ipairs(pool.lines) do
+			pcall(function()
+				line:Destroy()
+			end)
+			untrackEspDrawing(line)
+		end
+		for _, object in ipairs({ pool.name, pool.distance, pool.tracer, pool.facing }) do
+			pcall(function()
+				object:Destroy()
+			end)
+			untrackEspDrawing(object)
+		end
+		playerEspPool[player] = nil
+	end)
+
+	local ballMarker = newAccentDrawing("Circle", {
+		Thickness = 1.5,
+		Filled = false,
+		Radius = 10,
+		Transparency = 0.2,
+		Visible = false,
+	})
+	local ballTracer = newAccentDrawing("Line", {
+		Thickness = 1,
+		Transparency = 0.35,
+		Visible = false,
+	})
+	local ballLabel = newDrawing("Text", {
+		Size = 12,
+		Center = true,
+		Outline = true,
+		OutlineColor = Color3.new(0, 0, 0),
+		Color = Color3.new(1, 1, 1),
+		Font = drawingFonts.Plex,
+		Visible = false,
+	})
+	local landingMarker = newAccentDrawing("Circle", {
+		Thickness = 1.5,
+		Filled = false,
+		Radius = 7,
+		Transparency = 0.3,
+		Visible = false,
+	})
+	local predictLines = {}
+
+	local function hideBallDrawings()
+		ballMarker.Visible = false
+		ballTracer.Visible = false
+		ballLabel.Visible = false
 	end
-	local landing = projected[#projected]
-	if landing then
-		landingMarker.Position = landing
-		landingMarker.Visible = true
-	else
-		landingMarker.Visible = false
-	end
-end
 
--- Combat features.
-do
-local fastSpike
-fastSpike = makeFeature(combatTab, {
-	id = "fastSpike",
-	nameKey = "feature.fastSpike.name",
-	descKey = "feature.fastSpike.desc",
-	callback = function(enabled)
-		if enabled then
-			installBallHook()
-		end
-	end,
-})
-fastSpike:AddSlider({
-	id = "charge",
-	nameKey = "setting.charge",
-	descriptionKey = "setting.chargeDesc",
-	min = 0.3,
-	max = 1,
-	step = 0.05,
-	default = 1,
-})
-fastSpike:AddSlider({
-	id = "drop",
-	nameKey = "setting.dropAngle",
-	descriptionKey = "setting.dropAngleDesc",
-	min = 0,
-	max = 45,
-	step = 1,
-	default = 0,
-})
-
-end
-do
-local fastDive
-fastDive = makeFeature(combatTab, {
-	id = "fastDive",
-	nameKey = "feature.fastDive.name",
-	descKey = "feature.fastDive.desc",
-	callback = function(enabled)
-		setBoost("Multiplier_DiveSpeed", enabled and (fastDive.values.multiplier or 2) or 1)
-	end,
-})
-fastDive:AddSlider({
-	id = "multiplier",
-	nameKey = "setting.multiplier",
-	descriptionKey = "setting.multiplierDesc",
-	min = 1,
-	max = 5,
-	step = 0.1,
-	default = 2,
-	callback = function(value)
-		if fastDive.enabled then
-			setBoost("Multiplier_DiveSpeed", value)
-		end
-	end,
-})
-
-end
-do
-local jumpPower
-jumpPower = makeFeature(combatTab, {
-	id = "jumpPower",
-	nameKey = "feature.jumpPower.name",
-	descKey = "feature.jumpPower.desc",
-	callback = function(enabled)
-		if enabled then
-			resetMovementBase()
-		end
-		setBoost("Multiplier_JumpPower", enabled and (jumpPower.values.multiplier or 1.4) or 1)
-	end,
-})
-jumpPower:AddSlider({
-	id = "multiplier",
-	nameKey = "setting.multiplier",
-	descriptionKey = "setting.multiplierDesc",
-	min = 1,
-	max = 4,
-	step = 0.1,
-	default = 1.4,
-	callback = function(value)
-		if jumpPower.enabled then
-			setBoost("Multiplier_JumpPower", value)
-		end
-	end,
-})
-
-end
-do
-local moveSpeed
-moveSpeed = makeFeature(combatTab, {
-	id = "moveSpeed",
-	nameKey = "feature.moveSpeed.name",
-	descKey = "feature.moveSpeed.desc",
-	callback = function(enabled)
-		if enabled then
-			resetMovementBase()
-		end
-		setBoost("Multiplier_Speed", enabled and (moveSpeed.values.multiplier or 1.5) or 1)
-	end,
-})
-moveSpeed:AddSlider({
-	id = "multiplier",
-	nameKey = "setting.multiplier",
-	descriptionKey = "setting.multiplierDesc",
-	min = 1,
-	max = 3,
-	step = 0.1,
-	default = 1.5,
-	callback = function(value)
-		if moveSpeed.enabled then
-			setBoost("Multiplier_Speed", value)
-		end
-	end,
-})
-
-end
-do
-local servePower
-servePower = makeFeature(combatTab, {
-	id = "servePower",
-	nameKey = "feature.servePower.name",
-	descKey = "feature.servePower.desc",
-	callback = function(enabled)
-		if enabled then
-			installBallHook()
-		end
-	end,
-})
-servePower:AddSlider({
-	id = "percent",
-	nameKey = "setting.powerPercent",
-	descriptionKey = "setting.powerPercentDesc",
-	min = 50,
-	max = 98,
-	step = 1,
-	default = 95,
-})
-
-end
-do
-local autoHit = makeFeature(combatTab, {
-	id = "autoHit",
-	nameKey = "feature.autoHit.name",
-	descKey = "feature.autoHit.desc",
-})
-autoHit:AddSlider({
-	id = "radius",
-	nameKey = "setting.radius",
-	descriptionKey = "setting.radiusDesc",
-	min = 3,
-	max = 25,
-	step = 1,
-	default = 9,
-})
-autoHit:AddDropdown({
-	id = "action",
-	nameKey = "setting.autoHitAction",
-	descriptionKey = "setting.autoHitActionDesc",
-	options = {
-		{ value = "auto", key = "action.auto" },
-		{ value = "set", key = "action.set" },
-		{ value = "spike", key = "action.spike" },
-		{ value = "bump", key = "action.bump" },
-		{ value = "block", key = "action.block" },
-		{ value = "dive", key = "action.dive" },
-	},
-	default = "auto",
-})
-
-end
-do
-local autoBlock = makeFeature(combatTab, {
-	id = "autoBlock",
-	nameKey = "feature.autoBlock.name",
-	descKey = "feature.autoBlock.desc",
-})
-autoBlock:AddSlider({
-	id = "zone",
-	nameKey = "setting.zoneDepth",
-	descriptionKey = "setting.zoneDepthDesc",
-	min = 4,
-	max = 40,
-	step = 1,
-	default = 22,
-})
-autoBlock:AddSlider({
-	id = "reach",
-	nameKey = "setting.blockReach",
-	descriptionKey = "setting.blockReachDesc",
-	min = 4,
-	max = 32,
-	step = 1,
-	default = 14,
-})
-autoBlock:AddSlider({
-	id = "window",
-	nameKey = "setting.blockWindow",
-	descriptionKey = "setting.blockWindowDesc",
-	min = 0.15,
-	max = 0.8,
-	step = 0.05,
-	default = 0.55,
-})
-
-end
-do
-local maxServe = makeFeature(combatTab, {
-	id = "maxServe",
-	nameKey = "feature.maxServe.name",
-	descKey = "feature.maxServe.desc",
-	callback = function(enabled)
-		if enabled then
-			installBallHook()
-		end
-	end,
-})
-maxServe:AddCheckbox({
-	id = "zHotkey",
-	nameKey = "setting.zHotkey",
-	descriptionKey = "setting.zHotkeyDesc",
-	default = true,
-	callback = function(value)
-		App.maxServeZ = value
-	end,
-})
-maxServe:AddButton({
-	id = "serveNow",
-	nameKey = "setting.serveNow",
-	callback = fireServe,
-})
-
-end
--- Visual features.
-do
-local playerEsp = makeFeature(visualsTab, {
-	id = "playerEsp",
-	nameKey = "feature.playerEsp.name",
-	descKey = "feature.playerEsp.desc",
-	callback = function(enabled)
-		if not enabled then
+	local function updatePlayerEsp(camera)
+		local feature = App.featureById.playerEsp
+		if not feature or not feature.enabled or not camera then
 			for _, pool in pairs(playerEspPool) do
 				hidePlayerPool(pool)
 			end
 			hideAllEspDrawings()
+			return
 		end
-	end,
-})
-playerEsp:AddCheckbox({
-	id = "showNames",
-	nameKey = "setting.showNames",
-	default = true,
-})
-playerEsp:AddCheckbox({
-	id = "showDistance",
-	nameKey = "setting.showDistance",
-	default = true,
-})
-playerEsp:AddCheckbox({
-	id = "showTracer",
-	nameKey = "setting.showTracer",
-	descriptionKey = "setting.tracerDesc",
-	default = false,
-})
-playerEsp:AddCheckbox({
-	id = "showFacing",
-	nameKey = "setting.showFacing",
-	descriptionKey = "setting.facingDesc",
-	default = true,
-})
+		local showNames = feature.values.showNames ~= false
+		local showDistance = feature.values.showDistance ~= false
+		local showTracer = feature.values.showTracer ~= false
+		local showFacing = feature.values.showFacing ~= false
+		local viewport = camera.ViewportSize
+		local used = {}
 
-end
-do
-local ballEsp = makeFeature(visualsTab, {
-	id = "ballEsp",
-	nameKey = "feature.ballEsp.name",
-	descKey = "feature.ballEsp.desc",
-	callback = function(enabled)
-		if not enabled then
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= localPlayer then
+				local character = player.Character
+				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+				if character and humanoid and humanoid.Health > 0 then
+					local ok, boxCFrame, boxSize = pcall(function()
+						return character:GetBoundingBox()
+					end)
+					if ok and boxCFrame then
+						local centerPoint = camera:WorldToViewportPoint(boxCFrame.Position)
+						local minX, minY = math.huge, math.huge
+						local maxX, maxY = -math.huge, -math.huge
+						local half = boxSize * 0.5
+						local projectedCount = 0
+						if centerPoint.Z > 0 then
+							for _, signX in ipairs({ -1, 1 }) do
+								for _, signY in ipairs({ -1, 1 }) do
+									for _, signZ in ipairs({ -1, 1 }) do
+										local corner = boxCFrame
+											* Vector3.new(half.X * signX, half.Y * signY, half.Z * signZ)
+										local projected = camera:WorldToViewportPoint(corner)
+										if projected.Z > 0 then
+											projectedCount = projectedCount + 1
+											minX = math.min(minX, projected.X)
+											minY = math.min(minY, projected.Y)
+											maxX = math.max(maxX, projected.X)
+											maxY = math.max(maxY, projected.Y)
+										end
+									end
+								end
+							end
+						end
+						local valid = projectedCount >= 2
+							and maxX > 0
+							and maxY > 0
+							and minX < viewport.X
+							and minY < viewport.Y
+						if valid then
+							local pool = getPlayerPool(player)
+							if not pool then
+								continue
+							end
+							used[player] = true
+							local topLeft = Vector2.new(minX, minY)
+							local topRight = Vector2.new(maxX, minY)
+							local bottomRight = Vector2.new(maxX, maxY)
+							local bottomLeft = Vector2.new(minX, maxY)
+							pool.lines[1].From = topLeft
+							pool.lines[1].To = topRight
+							pool.lines[2].From = topRight
+							pool.lines[2].To = bottomRight
+							pool.lines[3].From = bottomRight
+							pool.lines[3].To = bottomLeft
+							pool.lines[4].From = bottomLeft
+							pool.lines[4].To = topLeft
+							for _, line in ipairs(pool.lines) do
+								line.Visible = true
+							end
+							local centerX = (minX + maxX) * 0.5
+							pool.name.Text = player.Name
+							pool.name.Position = Vector2.new(centerX, minY - 16)
+							pool.name.Visible = showNames
+							pool.distance.Text = string.format("%d studs", math.floor((boxCFrame.Position - camera.CFrame.Position).Magnitude))
+							pool.distance.Position = Vector2.new(centerX, maxY + 2)
+							pool.distance.Visible = showDistance
+							pool.tracer.From = Vector2.new(viewport.X * 0.5, viewport.Y)
+							pool.tracer.To = Vector2.new(centerX, maxY)
+							pool.tracer.Visible = showTracer
+							local rootPart = character:FindFirstChild("HumanoidRootPart")
+							local facingVisible = false
+							if showFacing and rootPart then
+								local origin = camera:WorldToViewportPoint(rootPart.Position)
+								local tip = camera:WorldToViewportPoint(rootPart.Position + rootPart.CFrame.LookVector * 4)
+								if origin.Z > 0 and tip.Z > 0 then
+									pool.facing.From = Vector2.new(origin.X, origin.Y)
+									pool.facing.To = Vector2.new(tip.X, tip.Y)
+									facingVisible = true
+								end
+							end
+							pool.facing.Visible = facingVisible
+						else
+							local pool = playerEspPool[player]
+							if pool then
+								hidePlayerPool(pool)
+							end
+						end
+					end
+				end
+			end
+		end
+
+		for player, pool in pairs(playerEspPool) do
+			if not used[player] then
+				hidePlayerPool(pool)
+			end
+		end
+	end
+
+	local function updateBallEsp(camera)
+		local espFeature = App.featureById.ballEsp
+		local predictFeature = App.featureById.ballPredict
+		local showEsp = espFeature and espFeature.enabled
+		local showPredict = predictFeature and predictFeature.enabled
+		local _, part = getBall()
+		if not part or not camera or (not showEsp and not showPredict) then
 			hideBallDrawings()
-		end
-	end,
-})
-ballEsp:AddCheckbox({
-	id = "showDistance",
-	nameKey = "setting.showDistance",
-	default = true,
-})
-ballEsp:AddCheckbox({
-	id = "showTracer",
-	nameKey = "setting.showTracer",
-	descriptionKey = "setting.tracerDesc",
-	default = false,
-})
-
-end
-makeFeature(visualsTab, {
-	id = "ballPredict",
-	nameKey = "feature.ballPredict.name",
-	descKey = "feature.ballPredict.desc",
-	callback = function(enabled)
-		if not enabled then
 			for _, line in ipairs(predictLines) do
 				line.Visible = false
 			end
 			landingMarker.Visible = false
-		end
-	end,
-})
-
-local hitboxView = makeFeature(visualsTab, {
-	id = "hitboxView",
-	nameKey = "feature.hitboxView.name",
-	descKey = "feature.hitboxView.desc",
-})
-hitboxView:AddSlider({
-	id = "scale",
-	nameKey = "setting.scale",
-	descriptionKey = "setting.scaleDesc",
-	min = 0.03,
-	max = 0.5,
-	step = 0.01,
-	default = 0.1,
-})
-hitboxView:AddDropdown({
-	id = "preview",
-	nameKey = "setting.preview",
-	descriptionKey = "setting.previewDesc",
-	default = "auto",
-	options = {
-		{ value = "auto", key = "action.auto" },
-		{ value = "spike", key = "move.spike" },
-		{ value = "bump", key = "move.bump" },
-		{ value = "set", key = "move.set" },
-		{ value = "block", key = "move.block" },
-		{ value = "dive", key = "move.dive" },
-		{ value = "serve", key = "move.serve" },
-	},
-})
-
-do
-local hitboxExtender = makeFeature(visualsTab, {
-	id = "hitboxExtender",
-	nameKey = "feature.hitboxExtender.name",
-	descKey = "feature.hitboxExtender.desc",
-	callback = function(enabled)
-		if enabled then
-			applyHitboxes()
-		else
-			restoreHitboxes()
-		end
-	end,
-})
-hitboxExtender:AddSlider({
-	id = "size",
-	nameKey = "setting.size",
-	descriptionKey = "setting.sizeDesc",
-	min = 1,
-	max = 5,
-	step = 0.1,
-	default = 1.6,
-	callback = function()
-		if hitboxExtender.enabled then
-			applyHitboxes()
-		end
-	end,
-})
-hitboxExtender:AddDropdown({
-	id = "move",
-	nameKey = "setting.move",
-	descriptionKey = "setting.moveDesc",
-	default = "all",
-	options = {
-		{ key = "move.all", value = "all" },
-		{ key = "move.spike", value = "spike" },
-		{ key = "move.dive", value = "dive" },
-		{ key = "move.set", value = "set" },
-		{ key = "move.block", value = "block" },
-		{ key = "move.bump", value = "bump" },
-		{ key = "move.serve", value = "serve" },
-	},
-	callback = function()
-		if hitboxExtender.enabled then
-			applyHitboxes()
-		end
-	end,
-})
-
-end
--- Utility features.
-do
-local setPower
-setPower = makeFeature(utilityTab, {
-	id = "setPower",
-	nameKey = "feature.setPower.name",
-	descKey = "feature.setPower.desc",
-	callback = function(enabled)
-		if enabled then
-			installBallHook()
-		end
-	end,
-})
-setPower:AddSlider({
-	id = "charge",
-	nameKey = "setting.charge",
-	descriptionKey = "setting.chargeDesc",
-	min = 0.2,
-	max = 1,
-	step = 0.05,
-	default = 1,
-})
-
-end
-do
-local blockPower
-blockPower = makeFeature(utilityTab, {
-	id = "blockPower",
-	nameKey = "feature.blockPower.name",
-	descKey = "feature.blockPower.desc",
-	callback = function(enabled)
-		if enabled then
-			installBallHook()
-		end
-	end,
-})
-
-end
-do
-local bumpPower
-bumpPower = makeFeature(utilityTab, {
-	id = "bumpPower",
-	nameKey = "feature.bumpPower.name",
-	descKey = "feature.bumpPower.desc",
-	callback = function(enabled)
-		if enabled then
-			installBallHook()
-		end
-	end,
-})
-
-end
-do
-local tiltPower
-tiltPower = makeFeature(utilityTab, {
-	id = "tiltPower",
-	nameKey = "feature.tiltPower.name",
-	descKey = "feature.tiltPower.desc",
-	callback = function(enabled)
-		if enabled then
-			installBallHook()
-		end
-	end,
-})
-tiltPower:AddSlider({
-	id = "strength",
-	nameKey = "setting.tiltStrength",
-	descriptionKey = "setting.tiltStrengthDesc",
-	min = 0.5,
-	max = 3,
-	step = 0.1,
-	default = 1,
-})
-
-end
-do
-local airRotateConnection
-local function setAirRotate(enabled)
-	if airRotateConnection then
-		airRotateConnection:Disconnect()
-		airRotateConnection = nil
-	end
-	if not enabled then
-		return
-	end
-	airRotateConnection = RunService.RenderStepped:Connect(function(delta)
-		local character = localPlayer.Character
-		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-		local root = character and character:FindFirstChild("HumanoidRootPart")
-		if not (humanoid and root and humanoid.Health > 0) then
 			return
 		end
-		humanoid.AutoRotate = true
-		if humanoid.FloorMaterial == Enum.Material.Air then
-			local camera = Workspace.CurrentCamera
-			if camera then
-				local look = camera.CFrame.LookVector
-				local flat = Vector3.new(look.X, 0, look.Z)
-				if flat.Magnitude > 0.01 then
-					local current = root.CFrame
-					local target = CFrame.lookAt(current.Position, current.Position + flat.Unit)
-					root.CFrame = current:Lerp(target, math.clamp(delta * 6, 0, 1))
+
+		local viewport = camera.ViewportSize
+		local point = camera:WorldToViewportPoint(part.Position)
+		if showEsp and point.Z > 0 then
+			ballMarker.Position = Vector2.new(point.X, point.Y)
+			ballMarker.Visible = true
+			local showDistance = espFeature.values.showDistance ~= false
+			local showTracer = espFeature.values.showTracer ~= false
+			ballLabel.Text = showDistance
+				and string.format("BALL  %d studs", math.floor((part.Position - camera.CFrame.Position).Magnitude))
+				or "BALL"
+			ballLabel.Position = Vector2.new(point.X, point.Y - 22)
+			ballLabel.Visible = true
+			ballTracer.From = Vector2.new(viewport.X * 0.5, viewport.Y)
+			ballTracer.To = Vector2.new(point.X, point.Y)
+			ballTracer.Visible = showTracer
+		else
+			hideBallDrawings()
+		end
+
+		if not showPredict then
+			for _, line in ipairs(predictLines) do
+				line.Visible = false
+			end
+			landingMarker.Visible = false
+			return
+		end
+
+		local points = {}
+		local position = part.Position
+		local velocity = part.AssemblyLinearVelocity
+		local gravity = Workspace.Gravity
+		local step = 0.1
+		for _ = 1, 22 do
+			points[#points + 1] = position
+			velocity = velocity + Vector3.new(0, -gravity * step, 0)
+			position = position + velocity * step
+			if position.Y <= 1 then
+				points[#points + 1] = position
+				break
+			end
+		end
+
+		local projected = {}
+		for _, pathPoint in ipairs(points) do
+			local screenPoint = camera:WorldToViewportPoint(pathPoint)
+			projected[#projected + 1] = screenPoint.Z > 0
+				and Vector2.new(screenPoint.X, screenPoint.Y)
+				or nil
+		end
+
+		for index = 1, #projected - 1 do
+			local line = predictLines[index]
+			if not line then
+				line = newAccentDrawing("Line", {
+					Thickness = 1,
+					Transparency = 0.45,
+					Visible = false,
+				})
+				predictLines[index] = line
+			end
+			local fromPoint = projected[index]
+			local toPoint = projected[index + 1]
+			if fromPoint and toPoint then
+				line.From = fromPoint
+				line.To = toPoint
+				line.Visible = true
+			else
+				line.Visible = false
+			end
+		end
+		for index = #projected, #predictLines do
+			predictLines[index].Visible = false
+		end
+		local landing = projected[#projected]
+		if landing then
+			landingMarker.Position = landing
+			landingMarker.Visible = true
+		else
+			landingMarker.Visible = false
+		end
+	end
+
+		return {
+			combatTab = combatTab,
+			visualsTab = visualsTab,
+			utilityTab = utilityTab,
+			ATTRIBUTE_BY_FEATURE = ATTRIBUTE_BY_FEATURE,
+			setBoost = setBoost,
+			resetBoosts = resetBoosts,
+			resetMovementBase = resetMovementBase,
+			applyMovement = applyMovement,
+			restoreMovement = restoreMovement,
+			applyHitboxes = applyHitboxes,
+			restoreHitboxes = restoreHitboxes,
+			updateHitboxViewer = updateHitboxViewer,
+			getBall = getBall,
+			getNetFrame = getNetFrame,
+			fireServe = fireServe,
+			installBallHook = installBallHook,
+			powerFeatureActive = powerFeatureActive,
+			ballHookState = ballHookState,
+			updatePlayerEsp = updatePlayerEsp,
+			updateBallEsp = updateBallEsp,
+			hidePlayerPool = hidePlayerPool,
+			hideAllEspDrawings = hideAllEspDrawings,
+			hideBallDrawings = hideBallDrawings,
+			playerEspPool = playerEspPool,
+			predictLines = predictLines,
+			landingMarker = landingMarker,
+			destroyHitboxViewer = function()
+				if not hitboxViewPool then
+					return
+				end
+				for _, line in ipairs(hitboxViewPool.lines) do
+					pcall(function()
+						line:Destroy()
+					end)
+				end
+				pcall(function()
+					hitboxViewPool.label:Destroy()
+				end)
+				hitboxViewPool = nil
+			end,
+		}
+end)()
+
+local function buildFeatures()
+	-- Combat features.
+	do
+	local fastSpike
+	fastSpike = makeFeature(core.combatTab, {
+		id = "fastSpike",
+		nameKey = "feature.fastSpike.name",
+		descKey = "feature.fastSpike.desc",
+		callback = function(enabled)
+			if enabled then
+				core.installBallHook()
+			end
+		end,
+	})
+	fastSpike:AddSlider({
+		id = "charge",
+		nameKey = "setting.charge",
+		descriptionKey = "setting.chargeDesc",
+		min = 0.3,
+		max = 1,
+		step = 0.05,
+		default = 1,
+	})
+	fastSpike:AddSlider({
+		id = "drop",
+		nameKey = "setting.dropAngle",
+		descriptionKey = "setting.dropAngleDesc",
+		min = 0,
+		max = 45,
+		step = 1,
+		default = 0,
+	})
+
+	end
+	do
+	local fastDive
+	fastDive = makeFeature(core.combatTab, {
+		id = "fastDive",
+		nameKey = "feature.fastDive.name",
+		descKey = "feature.fastDive.desc",
+		callback = function(enabled)
+			core.setBoost("Multiplier_DiveSpeed", enabled and (fastDive.values.multiplier or 2) or 1)
+		end,
+	})
+	fastDive:AddSlider({
+		id = "multiplier",
+		nameKey = "setting.multiplier",
+		descriptionKey = "setting.multiplierDesc",
+		min = 1,
+		max = 5,
+		step = 0.1,
+		default = 2,
+		callback = function(value)
+			if fastDive.enabled then
+				core.setBoost("Multiplier_DiveSpeed", value)
+			end
+		end,
+	})
+
+	end
+	do
+	local jumpPower
+	jumpPower = makeFeature(core.combatTab, {
+		id = "jumpPower",
+		nameKey = "feature.jumpPower.name",
+		descKey = "feature.jumpPower.desc",
+		callback = function(enabled)
+			if enabled then
+				core.resetMovementBase()
+			end
+			core.setBoost("Multiplier_JumpPower", enabled and (jumpPower.values.multiplier or 1.4) or 1)
+		end,
+	})
+	jumpPower:AddSlider({
+		id = "multiplier",
+		nameKey = "setting.multiplier",
+		descriptionKey = "setting.multiplierDesc",
+		min = 1,
+		max = 4,
+		step = 0.1,
+		default = 1.4,
+		callback = function(value)
+			if jumpPower.enabled then
+				core.setBoost("Multiplier_JumpPower", value)
+			end
+		end,
+	})
+
+	end
+	do
+	local moveSpeed
+	moveSpeed = makeFeature(core.combatTab, {
+		id = "moveSpeed",
+		nameKey = "feature.moveSpeed.name",
+		descKey = "feature.moveSpeed.desc",
+		callback = function(enabled)
+			if enabled then
+				core.resetMovementBase()
+			end
+			core.setBoost("Multiplier_Speed", enabled and (moveSpeed.values.multiplier or 1.5) or 1)
+		end,
+	})
+	moveSpeed:AddSlider({
+		id = "multiplier",
+		nameKey = "setting.multiplier",
+		descriptionKey = "setting.multiplierDesc",
+		min = 1,
+		max = 3,
+		step = 0.1,
+		default = 1.5,
+		callback = function(value)
+			if moveSpeed.enabled then
+				core.setBoost("Multiplier_Speed", value)
+			end
+		end,
+	})
+
+	end
+	do
+	local servePower
+	servePower = makeFeature(core.combatTab, {
+		id = "servePower",
+		nameKey = "feature.servePower.name",
+		descKey = "feature.servePower.desc",
+		callback = function(enabled)
+			if enabled then
+				core.installBallHook()
+			end
+		end,
+	})
+	servePower:AddSlider({
+		id = "percent",
+		nameKey = "setting.powerPercent",
+		descriptionKey = "setting.powerPercentDesc",
+		min = 50,
+		max = 98,
+		step = 1,
+		default = 95,
+	})
+
+	end
+	do
+	local autoHit = makeFeature(core.combatTab, {
+		id = "autoHit",
+		nameKey = "feature.autoHit.name",
+		descKey = "feature.autoHit.desc",
+	})
+	autoHit:AddSlider({
+		id = "radius",
+		nameKey = "setting.radius",
+		descriptionKey = "setting.radiusDesc",
+		min = 3,
+		max = 25,
+		step = 1,
+		default = 9,
+	})
+	autoHit:AddDropdown({
+		id = "action",
+		nameKey = "setting.autoHitAction",
+		descriptionKey = "setting.autoHitActionDesc",
+		options = {
+			{ value = "auto", key = "action.auto" },
+			{ value = "set", key = "action.set" },
+			{ value = "spike", key = "action.spike" },
+			{ value = "bump", key = "action.bump" },
+			{ value = "block", key = "action.block" },
+			{ value = "dive", key = "action.dive" },
+		},
+		default = "auto",
+	})
+
+	end
+	do
+	local autoBlock = makeFeature(core.combatTab, {
+		id = "autoBlock",
+		nameKey = "feature.autoBlock.name",
+		descKey = "feature.autoBlock.desc",
+	})
+	autoBlock:AddSlider({
+		id = "zone",
+		nameKey = "setting.zoneDepth",
+		descriptionKey = "setting.zoneDepthDesc",
+		min = 4,
+		max = 40,
+		step = 1,
+		default = 22,
+	})
+	autoBlock:AddSlider({
+		id = "reach",
+		nameKey = "setting.blockReach",
+		descriptionKey = "setting.blockReachDesc",
+		min = 4,
+		max = 32,
+		step = 1,
+		default = 14,
+	})
+	autoBlock:AddSlider({
+		id = "window",
+		nameKey = "setting.blockWindow",
+		descriptionKey = "setting.blockWindowDesc",
+		min = 0.15,
+		max = 0.8,
+		step = 0.05,
+		default = 0.55,
+	})
+
+	end
+	do
+	local maxServe = makeFeature(core.combatTab, {
+		id = "maxServe",
+		nameKey = "feature.maxServe.name",
+		descKey = "feature.maxServe.desc",
+		callback = function(enabled)
+			if enabled then
+				core.installBallHook()
+			end
+		end,
+	})
+	maxServe:AddCheckbox({
+		id = "zHotkey",
+		nameKey = "setting.zHotkey",
+		descriptionKey = "setting.zHotkeyDesc",
+		default = true,
+		callback = function(value)
+			App.maxServeZ = value
+		end,
+	})
+	maxServe:AddButton({
+		id = "serveNow",
+		nameKey = "setting.serveNow",
+		callback = core.fireServe,
+	})
+
+	end
+	-- Visual features.
+	do
+	local playerEsp = makeFeature(core.visualsTab, {
+		id = "playerEsp",
+		nameKey = "feature.playerEsp.name",
+		descKey = "feature.playerEsp.desc",
+		callback = function(enabled)
+			if not enabled then
+				for _, pool in pairs(core.playerEspPool) do
+					core.hidePlayerPool(pool)
+				end
+				core.hideAllEspDrawings()
+			end
+		end,
+	})
+	playerEsp:AddCheckbox({
+		id = "showNames",
+		nameKey = "setting.showNames",
+		default = true,
+	})
+	playerEsp:AddCheckbox({
+		id = "showDistance",
+		nameKey = "setting.showDistance",
+		default = true,
+	})
+	playerEsp:AddCheckbox({
+		id = "showTracer",
+		nameKey = "setting.showTracer",
+		descriptionKey = "setting.tracerDesc",
+		default = false,
+	})
+	playerEsp:AddCheckbox({
+		id = "showFacing",
+		nameKey = "setting.showFacing",
+		descriptionKey = "setting.facingDesc",
+		default = true,
+	})
+
+	end
+	do
+	local ballEsp = makeFeature(core.visualsTab, {
+		id = "ballEsp",
+		nameKey = "feature.ballEsp.name",
+		descKey = "feature.ballEsp.desc",
+		callback = function(enabled)
+			if not enabled then
+				core.hideBallDrawings()
+			end
+		end,
+	})
+	ballEsp:AddCheckbox({
+		id = "showDistance",
+		nameKey = "setting.showDistance",
+		default = true,
+	})
+	ballEsp:AddCheckbox({
+		id = "showTracer",
+		nameKey = "setting.showTracer",
+		descriptionKey = "setting.tracerDesc",
+		default = false,
+	})
+
+	end
+	makeFeature(core.visualsTab, {
+		id = "ballPredict",
+		nameKey = "feature.ballPredict.name",
+		descKey = "feature.ballPredict.desc",
+		callback = function(enabled)
+			if not enabled then
+				for _, line in ipairs(core.predictLines) do
+					line.Visible = false
+				end
+				core.landingMarker.Visible = false
+			end
+		end,
+	})
+
+	local hitboxView = makeFeature(core.visualsTab, {
+		id = "hitboxView",
+		nameKey = "feature.hitboxView.name",
+		descKey = "feature.hitboxView.desc",
+	})
+	hitboxView:AddSlider({
+		id = "scale",
+		nameKey = "setting.scale",
+		descriptionKey = "setting.scaleDesc",
+		min = 0.03,
+		max = 0.5,
+		step = 0.01,
+		default = 0.1,
+	})
+	hitboxView:AddDropdown({
+		id = "preview",
+		nameKey = "setting.preview",
+		descriptionKey = "setting.previewDesc",
+		default = "auto",
+		options = {
+			{ value = "auto", key = "action.auto" },
+			{ value = "spike", key = "move.spike" },
+			{ value = "bump", key = "move.bump" },
+			{ value = "set", key = "move.set" },
+			{ value = "block", key = "move.block" },
+			{ value = "dive", key = "move.dive" },
+			{ value = "serve", key = "move.serve" },
+		},
+	})
+
+	do
+	local hitboxExtender = makeFeature(core.visualsTab, {
+		id = "hitboxExtender",
+		nameKey = "feature.hitboxExtender.name",
+		descKey = "feature.hitboxExtender.desc",
+		callback = function(enabled)
+			if enabled then
+				core.applyHitboxes()
+			else
+				core.restoreHitboxes()
+			end
+		end,
+	})
+	hitboxExtender:AddSlider({
+		id = "size",
+		nameKey = "setting.size",
+		descriptionKey = "setting.sizeDesc",
+		min = 1,
+		max = 5,
+		step = 0.1,
+		default = 1.6,
+		callback = function()
+			if hitboxExtender.enabled then
+				core.applyHitboxes()
+			end
+		end,
+	})
+	hitboxExtender:AddDropdown({
+		id = "move",
+		nameKey = "setting.move",
+		descriptionKey = "setting.moveDesc",
+		default = "all",
+		options = {
+			{ key = "move.all", value = "all" },
+			{ key = "move.spike", value = "spike" },
+			{ key = "move.dive", value = "dive" },
+			{ key = "move.set", value = "set" },
+			{ key = "move.block", value = "block" },
+			{ key = "move.bump", value = "bump" },
+			{ key = "move.serve", value = "serve" },
+		},
+		callback = function()
+			if hitboxExtender.enabled then
+				core.applyHitboxes()
+			end
+		end,
+	})
+
+	end
+	-- Utility features.
+	do
+	local setPower
+	setPower = makeFeature(core.utilityTab, {
+		id = "setPower",
+		nameKey = "feature.setPower.name",
+		descKey = "feature.setPower.desc",
+		callback = function(enabled)
+			if enabled then
+				core.installBallHook()
+			end
+		end,
+	})
+	setPower:AddSlider({
+		id = "charge",
+		nameKey = "setting.charge",
+		descriptionKey = "setting.chargeDesc",
+		min = 0.2,
+		max = 1,
+		step = 0.05,
+		default = 1,
+	})
+
+	end
+	do
+	local blockPower
+	blockPower = makeFeature(core.utilityTab, {
+		id = "blockPower",
+		nameKey = "feature.blockPower.name",
+		descKey = "feature.blockPower.desc",
+		callback = function(enabled)
+			if enabled then
+				core.installBallHook()
+			end
+		end,
+	})
+
+	end
+	do
+	local bumpPower
+	bumpPower = makeFeature(core.utilityTab, {
+		id = "bumpPower",
+		nameKey = "feature.bumpPower.name",
+		descKey = "feature.bumpPower.desc",
+		callback = function(enabled)
+			if enabled then
+				core.installBallHook()
+			end
+		end,
+	})
+
+	end
+	do
+	local tiltPower
+	tiltPower = makeFeature(core.utilityTab, {
+		id = "tiltPower",
+		nameKey = "feature.tiltPower.name",
+		descKey = "feature.tiltPower.desc",
+		callback = function(enabled)
+			if enabled then
+				core.installBallHook()
+			end
+		end,
+	})
+	tiltPower:AddSlider({
+		id = "strength",
+		nameKey = "setting.tiltStrength",
+		descriptionKey = "setting.tiltStrengthDesc",
+		min = 0.5,
+		max = 3,
+		step = 0.1,
+		default = 1,
+	})
+
+	end
+	do
+	local airRotateConnection
+	local function setAirRotate(enabled)
+		if airRotateConnection then
+			airRotateConnection:Disconnect()
+			airRotateConnection = nil
+		end
+		if not enabled then
+			return
+		end
+		airRotateConnection = RunService.RenderStepped:Connect(function(delta)
+			local character = localPlayer.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if not (humanoid and root and humanoid.Health > 0) then
+				return
+			end
+			humanoid.AutoRotate = true
+			if humanoid.FloorMaterial == Enum.Material.Air then
+				local camera = Workspace.CurrentCamera
+				if camera then
+					local look = camera.CFrame.LookVector
+					local flat = Vector3.new(look.X, 0, look.Z)
+					if flat.Magnitude > 0.01 then
+						local current = root.CFrame
+						local target = CFrame.lookAt(current.Position, current.Position + flat.Unit)
+						root.CFrame = current:Lerp(target, math.clamp(delta * 6, 0, 1))
+					end
 				end
 			end
+		end)
+	end
+	App.unloadHooks[#App.unloadHooks + 1] = function()
+		if airRotateConnection then
+			airRotateConnection:Disconnect()
+			airRotateConnection = nil
 		end
-	end)
-end
-App.unloadHooks[#App.unloadHooks + 1] = function()
-	if airRotateConnection then
-		airRotateConnection:Disconnect()
-		airRotateConnection = nil
 	end
-end
 
-makeFeature(utilityTab, {
-	id = "airRotate",
-	nameKey = "feature.airRotate.name",
-	descKey = "feature.airRotate.desc",
-	callback = setAirRotate,
-})
+	makeFeature(core.utilityTab, {
+		id = "airRotate",
+		nameKey = "feature.airRotate.name",
+		descKey = "feature.airRotate.desc",
+		callback = setAirRotate,
+	})
 
-end
--- Protection: safe caps, guarded Kick swallow and panic unload.
-do
-local kickShieldState = {}
-App.kickShield = kickShieldState
+	end
+	-- Protection: safe caps, guarded Kick swallow and panic unload.
+	do
+	local kickShieldState = {}
+	App.kickShield = kickShieldState
 
--- Kick is swallowed through __namecall, never by hooking Player.Kick. A direct
--- hookfunction on that C method fires from Roblox's core threads during a
--- server join, where executor globals are not safe, and it crashed the client.
-local function installKickShield()
-	if kickShieldState.installed then
-		kickShieldState.kick = true
-		return
-	end
-	if not (env.hookMeta and env.namecall) then
-		App:Log(tr("log.kickUnsupported"))
-		return
-	end
-	local wrap = env.cclosure or function(callback)
-		return callback
-	end
-	local okWrap, hookWrapper = pcall(wrap, function(self, ...)
-		if kickShieldState.kick and self == localPlayer and env.namecall() == "Kick" then
-			App:Log(tr("log.kickBlocked"))
+	-- Kick is swallowed through __namecall, never by hooking Player.Kick. A direct
+	-- hookfunction on that C method fires from Roblox's core threads during a
+	-- server join, where executor globals are not safe, and it crashed the client.
+	local function installKickShield()
+		if kickShieldState.installed then
+			kickShieldState.kick = true
 			return
 		end
-		return kickShieldState.original(self, ...)
-	end)
-	if not okWrap or type(hookWrapper) ~= "function" then
-		App:Log(tr("log.kickUnsupported"))
-		return
+		if not (env.hookMeta and env.namecall) then
+			App:Log(tr("log.kickUnsupported"))
+			return
+		end
+		local wrap = env.cclosure or function(callback)
+			return callback
+		end
+		local okWrap, hookWrapper = pcall(wrap, function(self, ...)
+			if kickShieldState.kick and self == localPlayer and env.namecall() == "Kick" then
+				App:Log(tr("log.kickBlocked"))
+				return
+			end
+			return kickShieldState.original(self, ...)
+		end)
+		if not okWrap or type(hookWrapper) ~= "function" then
+			App:Log(tr("log.kickUnsupported"))
+			return
+		end
+		local ok, original = pcall(env.hookMeta, game, "__namecall", hookWrapper)
+		if not ok or type(original) ~= "function" or original == hookWrapper then
+			App:Log(tr("log.kickUnsupported"))
+			return
+		end
+		kickShieldState.original = original
+		kickShieldState.installed = true
+		kickShieldState.kick = true
 	end
-	local ok, original = pcall(env.hookMeta, game, "__namecall", hookWrapper)
-	if not ok or type(original) ~= "function" or original == hookWrapper then
-		App:Log(tr("log.kickUnsupported"))
-		return
-	end
-	kickShieldState.original = original
-	kickShieldState.installed = true
-	kickShieldState.kick = true
-end
 
-local function setKickShield(enabled)
-	if enabled then
-		installKickShield()
-	else
+	local function setKickShield(enabled)
+		if enabled then
+			installKickShield()
+		else
+			kickShieldState.kick = false
+		end
+	end
+
+	App.unloadHooks[#App.unloadHooks + 1] = function()
 		kickShieldState.kick = false
 	end
-end
 
-App.unloadHooks[#App.unloadHooks + 1] = function()
-	kickShieldState.kick = false
-end
-
-local protection = makeFeature(utilityTab, {
-	id = "protection",
-	nameKey = "feature.protection.name",
-	descKey = "feature.protection.desc",
-})
-protection:AddCheckbox({
-	id = "safeMode",
-	nameKey = "setting.safeMode",
-	descriptionKey = "setting.safeModeDesc",
-	default = false,
-	callback = function(value)
-		App.safeMode = value
-		if not value then
-			App:Log(tr("log.safeOff"))
-		end
-		for featureId, attribute in pairs(ATTRIBUTE_BY_FEATURE) do
-			local feature = App.featureById[featureId]
-			if feature and feature.enabled then
-				setBoost(attribute, feature.values.multiplier or 1)
+	local protection = makeFeature(core.utilityTab, {
+		id = "protection",
+		nameKey = "feature.protection.name",
+		descKey = "feature.protection.desc",
+	})
+	protection:AddCheckbox({
+		id = "safeMode",
+		nameKey = "setting.safeMode",
+		descriptionKey = "setting.safeModeDesc",
+		default = false,
+		callback = function(value)
+			App.safeMode = value
+			if not value then
+				App:Log(tr("log.safeOff"))
 			end
+			for featureId, attribute in pairs(core.ATTRIBUTE_BY_FEATURE) do
+				local feature = App.featureById[featureId]
+				if feature and feature.enabled then
+					core.setBoost(attribute, feature.values.multiplier or 1)
+				end
+			end
+			if App.featureById.hitboxExtender and App.featureById.hitboxExtender.enabled then
+				core.applyHitboxes()
+			end
+		end,
+	})
+	protection:AddCheckbox({
+		id = "kickShield",
+		nameKey = "setting.kickShield",
+		descriptionKey = "setting.kickShieldDesc",
+		default = false,
+		callback = function(value)
+			App.kickShieldEnabled = value
+			setKickShield(value)
+		end,
+	})
+	protection:AddButton({
+		id = "panic",
+		nameKey = "ui.panic",
+		callback = function()
+			App:Destroy()
+		end,
+	})
+
+	end
+	-- Shared input taps for the auto features.
+	local virtualInputManager
+	pcall(function()
+		virtualInputManager = game:GetService("VirtualInputManager")
+	end)
+
+	local lastTapAt = {}
+
+	local function tapKey(keyCode, virtualKey)
+		local now = os.clock()
+		if lastTapAt[keyCode] and now - lastTapAt[keyCode] < 0.25 then
+			return
 		end
-		if App.featureById.hitboxExtender and App.featureById.hitboxExtender.enabled then
-			applyHitboxes()
-		end
-	end,
-})
-protection:AddCheckbox({
-	id = "kickShield",
-	nameKey = "setting.kickShield",
-	descriptionKey = "setting.kickShieldDesc",
-	default = false,
-	callback = function(value)
-		App.kickShieldEnabled = value
-		setKickShield(value)
-	end,
-})
-protection:AddButton({
-	id = "panic",
-	nameKey = "ui.panic",
-	callback = function()
-		App:Destroy()
-	end,
-})
-
-end
--- Shared input taps for the auto features.
-local virtualInputManager
-pcall(function()
-	virtualInputManager = game:GetService("VirtualInputManager")
-end)
-
-local lastTapAt = {}
-
-local function tapKey(keyCode, virtualKey)
-	local now = os.clock()
-	if lastTapAt[keyCode] and now - lastTapAt[keyCode] < 0.25 then
-		return
-	end
-	lastTapAt[keyCode] = now
-	local sent = false
-	if virtualInputManager then
-		sent = pcall(function()
-			virtualInputManager:SendKeyEvent(true, keyCode, false, game)
-		end)
-	end
-	if not sent and virtualKey then
-		pcall(function()
-			keypress(virtualKey)
-		end)
-	end
-	task.delay(0.12, function()
+		lastTapAt[keyCode] = now
+		local sent = false
 		if virtualInputManager then
-			local released = pcall(function()
-				virtualInputManager:SendKeyEvent(false, keyCode, false, game)
+			sent = pcall(function()
+				virtualInputManager:SendKeyEvent(true, keyCode, false, game)
 			end)
-			if released then
+		end
+		if not sent and virtualKey then
+			pcall(function()
+				keypress(virtualKey)
+			end)
+		end
+		task.delay(0.12, function()
+			if virtualInputManager then
+				local released = pcall(function()
+					virtualInputManager:SendKeyEvent(false, keyCode, false, game)
+				end)
+				if released then
+					return
+				end
+			end
+			if virtualKey then
+				pcall(function()
+					keyrelease(virtualKey)
+				end)
+			end
+		end)
+	end
+
+	local lastClickAt = 0
+
+	local function sendClick()
+		local now = os.clock()
+		if now - lastClickAt < 0.22 then
+			return
+		end
+		lastClickAt = now
+		if virtualInputManager then
+			local pressed = pcall(function()
+				virtualInputManager:SendMouseButtonEvent(0, 0, 0, true, game, 1)
+			end)
+			if pressed then
+				task.delay(0.05, function()
+					pcall(function()
+						virtualInputManager:SendMouseButtonEvent(0, 0, 0, false, game, 1)
+					end)
+				end)
 				return
 			end
 		end
-		if virtualKey then
-			pcall(function()
-				keyrelease(virtualKey)
-			end)
-		end
-	end)
-end
-
-local lastClickAt = 0
-
-local function sendClick()
-	local now = os.clock()
-	if now - lastClickAt < 0.22 then
-		return
+		pcall(mouse1click)
 	end
-	lastClickAt = now
-	if virtualInputManager then
-		local pressed = pcall(function()
-			virtualInputManager:SendMouseButtonEvent(0, 0, 0, true, game, 1)
-		end)
-		if pressed then
-			task.delay(0.05, function()
-				pcall(function()
-					virtualInputManager:SendMouseButtonEvent(0, 0, 0, false, game, 1)
-				end)
-			end)
-			return
-		end
-	end
-	pcall(mouse1click)
-end
 
--- VBL binds Set/Block and Dive through ContextActionService and lets the
--- player remap them, so the live bindings are resolved instead of assuming
--- Q and Ctrl.
-local BOUND_ACTION_BLOCKLIST = {
-	"reset", "settings", "character", "camera", "menu", "chat", "sprint",
-	"crouch", "emote", "inventory", "shop", "report", "scoreboard", "serve",
-	"score", "sound", "select", "sensitivity", "safe", "assist",
-}
-local resolvedKeys = { at = 0, set = nil, dive = nil, signature = "" }
+	-- VBL binds Set/Block and Dive through ContextActionService and lets the
+	-- player remap them, so the live bindings are resolved instead of assuming
+	-- Q and Ctrl.
+	local BOUND_ACTION_BLOCKLIST = {
+		"reset", "settings", "character", "camera", "menu", "chat", "sprint",
+		"crouch", "emote", "inventory", "shop", "report", "scoreboard", "serve",
+		"score", "sound", "select", "sensitivity", "safe", "assist",
+	}
+	local resolvedKeys = { at = 0, set = nil, dive = nil, signature = "" }
 
-local function classifyBoundAction(name)
-	local lower = string.lower(name)
-	lower = string.gsub(lower, "[%z\1-\31\128-\255]", "")
-	lower = string.gsub(lower, "[^%a]", "")
-	if lower == "" then
-		return nil
-	end
-	for _, blocked in ipairs(BOUND_ACTION_BLOCKLIST) do
-		if string.find(lower, blocked, 1, true) then
+	local function classifyBoundAction(name)
+		local lower = string.lower(name)
+		lower = string.gsub(lower, "[%z\1-\31\128-\255]", "")
+		lower = string.gsub(lower, "[^%a]", "")
+		if lower == "" then
 			return nil
 		end
-	end
-	if string.find(lower, "dive", 1, true) then
-		return "dive"
-	end
-	if string.find(lower, "block", 1, true) or string.find(lower, "set", 1, true) then
-		return "set"
-	end
-	if string.find(lower, "spike", 1, true) or string.find(lower, "bump", 1, true) then
-		return "spike"
-	end
-	return nil
-end
-
-local function collectBoundKeys(node, out)
-	if type(node) ~= "table" then
-		return
-	end
-	for _, value in pairs(node) do
-		if typeof(value) == "EnumItem" then
-			local ok, enumName = pcall(function()
-				return tostring(value.EnumType)
-			end)
-			if ok and enumName == "Enum.KeyCode" then
-				out[#out + 1] = value
+		for _, blocked in ipairs(BOUND_ACTION_BLOCKLIST) do
+			if string.find(lower, blocked, 1, true) then
+				return nil
 			end
-		elseif type(value) == "table" then
-			collectBoundKeys(value, out)
+		end
+		if string.find(lower, "dive", 1, true) then
+			return "dive"
+		end
+		if string.find(lower, "block", 1, true) or string.find(lower, "set", 1, true) then
+			return "set"
+		end
+		if string.find(lower, "spike", 1, true) or string.find(lower, "bump", 1, true) then
+			return "spike"
+		end
+		return nil
+	end
+
+	local function collectBoundKeys(node, out)
+		if type(node) ~= "table" then
+			return
+		end
+		for _, value in pairs(node) do
+			if typeof(value) == "EnumItem" then
+				local ok, enumName = pcall(function()
+					return tostring(value.EnumType)
+				end)
+				if ok and enumName == "Enum.KeyCode" then
+					out[#out + 1] = value
+				end
+			elseif type(value) == "table" then
+				collectBoundKeys(value, out)
+			end
 		end
 	end
-end
 
-local function refreshKeybinds()
-	local now = os.clock()
-	if now < resolvedKeys.at then
-		return
+	local function refreshKeybinds()
+		local now = os.clock()
+		if now < resolvedKeys.at then
+			return
+		end
+		resolvedKeys.at = now + 4
+		local contextActionService = game:GetService("ContextActionService")
+		local ok, info = pcall(function()
+			return contextActionService:GetAllBoundActionInfo()
+		end)
+		if not ok or type(info) ~= "table" then
+			return
+		end
+		local found = {}
+		for actionName, actionInfo in pairs(info) do
+			local category = classifyBoundAction(tostring(actionName))
+			if category and not found[category] then
+				local keys = {}
+				collectBoundKeys(actionInfo, keys)
+				for _, key in ipairs(keys) do
+					if key ~= Enum.KeyCode.Unknown then
+						found[category] = key
+						break
+					end
+				end
+			end
+		end
+		local changed = false
+		if found.set and found.set ~= resolvedKeys.set then
+			resolvedKeys.set = found.set
+			changed = true
+		end
+		if found.dive and found.dive ~= resolvedKeys.dive then
+			resolvedKeys.dive = found.dive
+			changed = true
+		end
+		local signature = tostring(resolvedKeys.set) .. "|" .. tostring(resolvedKeys.dive)
+		if changed and signature ~= resolvedKeys.signature then
+			resolvedKeys.signature = signature
+			App:Log(string.format(
+				tr("log.keybinds"),
+				resolvedKeys.set and resolvedKeys.set.Name or "Q",
+				resolvedKeys.dive and resolvedKeys.dive.Name or "LeftControl"
+			))
+		end
 	end
-	resolvedKeys.at = now + 4
-	local contextActionService = game:GetService("ContextActionService")
-	local ok, info = pcall(function()
-		return contextActionService:GetAllBoundActionInfo()
+
+	local function tapBoundKey(category, fallback)
+		refreshKeybinds()
+		tapKey(resolvedKeys[category] or fallback)
+	end
+
+	local function sendBlockTap()
+		tapBoundKey("set", Enum.KeyCode.Q)
+	end
+
+	-- Auto hit: exactly one action per ball so a single touch cannot fire twice.
+	task.spawn(function()
+		local state = { ball = nil, at = 0 }
+		while not App.dead do
+			local feature = App.featureById.autoHit
+			if feature and feature.enabled and not App.open and not UserInputService:GetFocusedTextBox() then
+				local _, ballPart = core.getBall()
+				local character = localPlayer.Character
+				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+				local root = character and character:FindFirstChild("HumanoidRootPart")
+				if ballPart and humanoid and root and humanoid.Health > 0 then
+					local radius = feature.values.radius or 9
+					local now = os.clock()
+					local action = feature.values.action or "auto"
+					-- Set/Block need a longer latch: one touch must never fire twice.
+					local hold = (action == "set" or action == "block") and 2.2 or 1.15
+					local fresh = state.ball ~= ballPart or now - state.at > hold
+					if fresh and (ballPart.Position - root.Position).Magnitude <= radius then
+						local airborne = humanoid.FloorMaterial == Enum.Material.Air
+						local fired = false
+						if action == "auto" then
+							sendClick()
+							fired = true
+						elseif action == "bump" then
+							if not airborne then
+								sendClick()
+								fired = true
+							end
+						elseif action == "spike" then
+							if airborne then
+								sendClick()
+								fired = true
+							end
+						elseif action == "set" then
+							sendBlockTap()
+							fired = true
+						elseif action == "block" then
+							if airborne then
+								sendBlockTap()
+								fired = true
+							end
+						elseif action == "dive" then
+							tapBoundKey("dive", Enum.KeyCode.LeftControl)
+							fired = true
+						end
+						if fired then
+							state.ball = ballPart
+							state.at = now
+						end
+					end
+				end
+			end
+			task.wait(0.035 + math.random() * 0.02)
+		end
 	end)
-	if not ok or type(info) ~= "table" then
-		return
-	end
-	local found = {}
-	for actionName, actionInfo in pairs(info) do
-		local category = classifyBoundAction(tostring(actionName))
-		if category and not found[category] then
-			local keys = {}
-			collectBoundKeys(actionInfo, keys)
-			for _, key in ipairs(keys) do
-				if key ~= Enum.KeyCode.Unknown then
-					found[category] = key
-					break
-				end
+
+	-- Auto block: taps Q when an enemy spike is about to cross the net while we are airborne near it.
+
+	-- Resolve the incoming spike against the net plane. Returns ETA and crossing point when blockable.
+	local ballTrack = { part = nil, position = nil, time = 0 }
+
+	-- Physics velocity is the primary signal; a measured delta covers tweened/anchored balls.
+	local function getBallVelocity(ballPart)
+		local now = os.clock()
+		local measured
+		if ballTrack.part == ballPart and ballTrack.position then
+			local delta = now - ballTrack.time
+			if delta > 0.005 and delta < 0.25 then
+				measured = (ballPart.Position - ballTrack.position) / delta
 			end
 		end
-	end
-	local changed = false
-	if found.set and found.set ~= resolvedKeys.set then
-		resolvedKeys.set = found.set
-		changed = true
-	end
-	if found.dive and found.dive ~= resolvedKeys.dive then
-		resolvedKeys.dive = found.dive
-		changed = true
-	end
-	local signature = tostring(resolvedKeys.set) .. "|" .. tostring(resolvedKeys.dive)
-	if changed and signature ~= resolvedKeys.signature then
-		resolvedKeys.signature = signature
-		App:Log(string.format(
-			tr("log.keybinds"),
-			resolvedKeys.set and resolvedKeys.set.Name or "Q",
-			resolvedKeys.dive and resolvedKeys.dive.Name or "LeftControl"
-		))
-	end
-end
+		ballTrack.part = ballPart
+		ballTrack.position = ballPart.Position
+		ballTrack.time = now
 
-local function tapBoundKey(category, fallback)
-	refreshKeybinds()
-	tapKey(resolvedKeys[category] or fallback)
-end
-
-local function sendBlockTap()
-	tapBoundKey("set", Enum.KeyCode.Q)
-end
-
--- Auto hit: exactly one action per ball so a single touch cannot fire twice.
-task.spawn(function()
-	local state = { ball = nil, at = 0 }
-	while not App.dead do
-		local feature = App.featureById.autoHit
-		if feature and feature.enabled and not App.open and not UserInputService:GetFocusedTextBox() then
-			local _, ballPart = getBall()
-			local character = localPlayer.Character
-			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-			local root = character and character:FindFirstChild("HumanoidRootPart")
-			if ballPart and humanoid and root and humanoid.Health > 0 then
-				local radius = feature.values.radius or 9
-				local now = os.clock()
-				local action = feature.values.action or "auto"
-				-- Set/Block need a longer latch: one touch must never fire twice.
-				local hold = (action == "set" or action == "block") and 2.2 or 1.15
-				local fresh = state.ball ~= ballPart or now - state.at > hold
-				if fresh and (ballPart.Position - root.Position).Magnitude <= radius then
-					local airborne = humanoid.FloorMaterial == Enum.Material.Air
-					local fired = false
-					if action == "auto" then
-						sendClick()
-						fired = true
-					elseif action == "bump" then
-						if not airborne then
-							sendClick()
-							fired = true
-						end
-					elseif action == "spike" then
-						if airborne then
-							sendClick()
-							fired = true
-						end
-					elseif action == "set" then
-						sendBlockTap()
-						fired = true
-					elseif action == "block" then
-						if airborne then
-							sendBlockTap()
-							fired = true
-						end
-					elseif action == "dive" then
-						tapBoundKey("dive", Enum.KeyCode.LeftControl)
-						fired = true
-					end
-					if fired then
-						state.ball = ballPart
-						state.at = now
-					end
-				end
-			end
+		local physics = ballPart.AssemblyLinearVelocity
+		if physics and physics.Magnitude >= 10 then
+			return physics
 		end
-		task.wait(0.035 + math.random() * 0.02)
-	end
-end)
-
--- Auto block: taps Q when an enemy spike is about to cross the net while we are airborne near it.
-
--- Resolve the incoming spike against the net plane. Returns ETA and crossing point when blockable.
-local ballTrack = { part = nil, position = nil, time = 0 }
-
--- Physics velocity is the primary signal; a measured delta covers tweened/anchored balls.
-local function getBallVelocity(ballPart)
-	local now = os.clock()
-	local measured
-	if ballTrack.part == ballPart and ballTrack.position then
-		local delta = now - ballTrack.time
-		if delta > 0.005 and delta < 0.25 then
-			measured = (ballPart.Position - ballTrack.position) / delta
+		if measured and measured.Magnitude >= 10 then
+			return measured
 		end
-	end
-	ballTrack.part = ballPart
-	ballTrack.position = ballPart.Position
-	ballTrack.time = now
-
-	local physics = ballPart.AssemblyLinearVelocity
-	if physics and physics.Magnitude >= 10 then
-		return physics
-	end
-	if measured and measured.Magnitude >= 10 then
-		return measured
-	end
-	return nil
-end
-
-local function evaluateSpike(net, ballPart, velocity, root, reach, window)
-	if not velocity then
 		return nil
 	end
 
-	local sideSign = (root.Position - net.position):Dot(net.normal) >= 0 and 1 or -1
-	local inward = net.normal * sideSign
-	local depth = (ballPart.Position - net.position):Dot(inward)
-	if depth > -0.5 then
-		return nil
+	local function evaluateSpike(net, ballPart, velocity, root, reach, window)
+		if not velocity then
+			return nil
+		end
+
+		local sideSign = (root.Position - net.position):Dot(net.normal) >= 0 and 1 or -1
+		local inward = net.normal * sideSign
+		local depth = (ballPart.Position - net.position):Dot(inward)
+		if depth > -0.5 then
+			return nil
+		end
+
+		local approach = velocity:Dot(inward)
+		if approach < 8 then
+			return nil
+		end
+		local eta = -depth / approach
+		if eta <= 0 or eta > window then
+			return nil
+		end
+
+		local cross = ballPart.Position + velocity * eta
+		local flatCross = Vector3.new(cross.X, 0, cross.Z)
+		local flatRoot = Vector3.new(root.Position.X, 0, root.Position.Z)
+		if (flatCross - flatRoot).Magnitude > reach then
+			return nil
+		end
+
+		local netBottom = net.position.Y - net.part.Size.Y * 0.5
+		local netTop = net.position.Y + net.part.Size.Y * 0.5
+		if cross.Y < netBottom - 4 or cross.Y > netTop + 6 then
+			return nil
+		end
+
+		return eta, cross
 	end
 
-	local approach = velocity:Dot(inward)
-	if approach < 8 then
-		return nil
-	end
-	local eta = -depth / approach
-	if eta <= 0 or eta > window then
-		return nil
-	end
+	App.debugAutoBlock = evaluateSpike
 
-	local cross = ballPart.Position + velocity * eta
-	local flatCross = Vector3.new(cross.X, 0, cross.Z)
-	local flatRoot = Vector3.new(root.Position.X, 0, root.Position.Z)
-	if (flatCross - flatRoot).Magnitude > reach then
-		return nil
-	end
+	local autoBlockCooldown = 0
 
-	local netBottom = net.position.Y - net.part.Size.Y * 0.5
-	local netTop = net.position.Y + net.part.Size.Y * 0.5
-	if cross.Y < netBottom - 4 or cross.Y > netTop + 6 then
-		return nil
-	end
-
-	return eta, cross
-end
-
-App.debugAutoBlock = evaluateSpike
-
-local autoBlockCooldown = 0
-
-task.spawn(function()
-	while not App.dead do
-		local feature = App.featureById.autoBlock
-		if feature and feature.enabled
-			and not App.open
-			and os.clock() >= autoBlockCooldown
-			and not UserInputService:GetFocusedTextBox() then
-			local character = localPlayer.Character
-			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-			local root = character and character:FindFirstChild("HumanoidRootPart")
-			local _, ballPart = getBall()
-			local ballVelocity = ballPart and getBallVelocity(ballPart) or nil
-			local net = getNetFrame()
-			if humanoid and root and ballPart and net and humanoid.Health > 0 then
-				-- Only mid-air; the ground state must actually be Air.
-				if humanoid.FloorMaterial == Enum.Material.Air then
-					local sideSign = (root.Position - net.position):Dot(net.normal) >= 0 and 1 or -1
-					local inward = net.normal * sideSign
-					local ownDepth = (root.Position - net.position):Dot(inward)
-					local zone = feature.values.zone or 22
-					if ownDepth >= -4 and ownDepth <= zone then
-						local eta = evaluateSpike(
-							net,
-							ballPart,
-							ballVelocity,
-							root,
-							feature.values.reach or 14,
-							feature.values.window or 0.55
-						)
-						if eta then
-							autoBlockCooldown = os.clock() + 0.55 + math.random() * 0.15
-							sendBlockTap()
+	task.spawn(function()
+		while not App.dead do
+			local feature = App.featureById.autoBlock
+			if feature and feature.enabled
+				and not App.open
+				and os.clock() >= autoBlockCooldown
+				and not UserInputService:GetFocusedTextBox() then
+				local character = localPlayer.Character
+				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+				local root = character and character:FindFirstChild("HumanoidRootPart")
+				local _, ballPart = core.getBall()
+				local ballVelocity = ballPart and getBallVelocity(ballPart) or nil
+				local net = core.getNetFrame()
+				if humanoid and root and ballPart and net and humanoid.Health > 0 then
+					-- Only mid-air; the ground state must actually be Air.
+					if humanoid.FloorMaterial == Enum.Material.Air then
+						local sideSign = (root.Position - net.position):Dot(net.normal) >= 0 and 1 or -1
+						local inward = net.normal * sideSign
+						local ownDepth = (root.Position - net.position):Dot(inward)
+						local zone = feature.values.zone or 22
+						if ownDepth >= -4 and ownDepth <= zone then
+							local eta = evaluateSpike(
+								net,
+								ballPart,
+								ballVelocity,
+								root,
+								feature.values.reach or 14,
+								feature.values.window or 0.55
+							)
+							if eta then
+								autoBlockCooldown = os.clock() + 0.55 + math.random() * 0.15
+								sendBlockTap()
+							end
 						end
 					end
 				end
 			end
+			task.wait(0.035 + math.random() * 0.015)
 		end
-		task.wait(0.035 + math.random() * 0.015)
-	end
-end)
+	end)
 
-connect(UserInputService.InputBegan, function(input, gameProcessed)
-	if App.dead or gameProcessed then
-		return
-	end
-	if UserInputService:GetFocusedTextBox() then
-		return
-	end
-	if input.KeyCode == Enum.KeyCode.Z then
-		local feature = App.featureById.maxServe
-		if feature and feature.enabled and App.maxServeZ then
-			fireServe()
+	connect(UserInputService.InputBegan, function(input, gameProcessed)
+		if App.dead or gameProcessed then
+			return
 		end
-	end
-end)
+		if UserInputService:GetFocusedTextBox() then
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.Z then
+			local feature = App.featureById.maxServe
+			if feature and feature.enabled and App.maxServeZ then
+				core.fireServe()
+			end
+		end
+	end)
 
--- Panic unload: restores everything and removes the UI.
-connect(UserInputService.InputBegan, function(input, gameProcessed)
-	if App.dead or gameProcessed then
-		return
-	end
-	if UserInputService:GetFocusedTextBox() then
-		return
-	end
-	if input.KeyCode == Enum.KeyCode.End then
-		App:Destroy()
-	end
-end)
+	-- Panic unload: restores everything and removes the UI.
+	connect(UserInputService.InputBegan, function(input, gameProcessed)
+		if App.dead or gameProcessed then
+			return
+		end
+		if UserInputService:GetFocusedTextBox() then
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.End then
+			App:Destroy()
+		end
+	end)
 
--- Re-apply boosts and hitboxes if the game overrides them.
-task.spawn(function()
-	local tick = 0
-	while not App.dead do
-		task.wait(0.45 + math.random() * 0.15)
-		if not App.dead then
-			for featureId, attribute in pairs(ATTRIBUTE_BY_FEATURE) do
-				local feature = App.featureById[featureId]
-				if feature and feature.enabled then
-					setBoost(attribute, feature.values.multiplier or 1)
+	-- Re-apply boosts and hitboxes if the game overrides them.
+	task.spawn(function()
+		local tick = 0
+		while not App.dead do
+			task.wait(0.45 + math.random() * 0.15)
+			if not App.dead then
+				for featureId, attribute in pairs(core.ATTRIBUTE_BY_FEATURE) do
+					local feature = App.featureById[featureId]
+					if feature and feature.enabled then
+						core.setBoost(attribute, feature.values.multiplier or 1)
+					end
+				end
+				tick = tick + 1
+				if tick % 3 == 0 then
+					if App.featureById.hitboxExtender and App.featureById.hitboxExtender.enabled then
+						core.applyHitboxes()
+					end
+				end
+				if not core.ballHookState.installed and core.powerFeatureActive() then
+					core.installBallHook()
 				end
 			end
-			tick = tick + 1
-			if tick % 3 == 0 then
-				if App.featureById.hitboxExtender and App.featureById.hitboxExtender.enabled then
-					applyHitboxes()
-				end
-			end
-			if not ballHookState.installed and powerFeatureActive() then
-				installBallHook()
-			end
 		end
-	end
-end)
+	end)
 
-local function destroyDrawings()
-	for _, drawing in ipairs(App.drawings) do
-		pcall(function()
-			drawing:Destroy()
-		end)
-	end
-	App.drawings = {}
-end
-
-function App:Destroy()
-	if self.dead then
-		return
-	end
-	self.dead = true
-	for _, connection in ipairs(self.connections) do
-		pcall(function()
-			connection:Disconnect()
-		end)
-	end
-	self.connections = {}
-	for _, hook in ipairs(self.unloadHooks) do
-		pcall(hook)
-	end
-	restoreHitboxes()
-	restoreMovement()
-	if hitboxViewPool then
-		for _, line in ipairs(hitboxViewPool.lines) do
+	local function destroyDrawings()
+		for _, drawing in ipairs(App.drawings) do
 			pcall(function()
-				line:Destroy()
+				drawing:Destroy()
 			end)
 		end
-		pcall(function()
-			hitboxViewPool.label:Destroy()
-		end)
-		hitboxViewPool = nil
+		App.drawings = {}
 	end
-	resetBoosts()
-	destroyDrawings()
-	if screenGui then
-		screenGui:Destroy()
-	end
-	if blur then
-		blur:Destroy()
-	end
-	shared.PotentVBL = nil
-end
 
--- Render loop for ESP and the projected hitbox viewer.
-connect(RunService.RenderStepped, function()
-	if App.dead then
-		return
+	function App:Destroy()
+		if self.dead then
+			return
+		end
+		self.dead = true
+		for _, connection in ipairs(self.connections) do
+			pcall(function()
+				connection:Disconnect()
+			end)
+		end
+		self.connections = {}
+		for _, hook in ipairs(self.unloadHooks) do
+			pcall(hook)
+		end
+		core.restoreHitboxes()
+		core.restoreMovement()
+		core.destroyHitboxViewer()
+		core.resetBoosts()
+		destroyDrawings()
+		if screenGui then
+			screenGui:Destroy()
+		end
+		if blur then
+			blur:Destroy()
+		end
+		shared.PotentVBL = nil
 	end
-	local camera = Workspace.CurrentCamera
-	updatePlayerEsp(camera)
-	updateBallEsp(camera)
-	updateHitboxViewer(camera)
-	applyMovement()
-end)
 
--- Initial state.
-setActiveTab(App.tabs[1], true)
-for _, tab in ipairs(App.tabs) do
-	tab:UpdateHeight()
+	-- Render loop for ESP and the projected hitbox viewer.
+	connect(RunService.RenderStepped, function()
+		if App.dead then
+			return
+		end
+		local camera = Workspace.CurrentCamera
+		core.updatePlayerEsp(camera)
+		core.updateBallEsp(camera)
+		core.updateHitboxViewer(camera)
+		core.applyMovement()
+	end)
+
+	-- Initial state.
+	setActiveTab(App.tabs[1], true)
+	for _, tab in ipairs(App.tabs) do
+		tab:UpdateHeight()
+	end
+	searchInput.PlaceholderText = tr("ui.search")
+	chatInput.PlaceholderText = tr("ui.messagePlaceholder")
+	App.SetOpen(true)
+	App:Log(string.format(tr("log.loaded"), shortKeyName(App.menuKey)))
 end
-searchInput.PlaceholderText = tr("ui.search")
-chatInput.PlaceholderText = tr("ui.messagePlaceholder")
-App.SetOpen(true)
-App:Log(string.format(tr("log.loaded"), shortKeyName(App.menuKey)))
+buildFeatures()
