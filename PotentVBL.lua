@@ -39,7 +39,9 @@ local env = {
 	hook = executorApi("hookfunction"),
 	restore = executorApi("restorefunction"),
 	cclosure = executorApi("newcclosure"),
-	hideStack = executorApi("setstackhidden"),
+	hookMeta = executorApi("hookmetamethod"),
+	namecall = executorApi("getnamecallmethod"),
+	checker = executorApi("checkcaller"),
 }
 
 -- Autoload and early injection can run before LocalPlayer exists.
@@ -53,7 +55,7 @@ end
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 -- Constants.
-local VERSION = "1.1.1"
+local VERSION = "1.2.0"
 local CONFIG_FILE = "potent_volleyball_legends.json"
 local TABS = {
 	{ key = "combat", labelKey = "tab.combat", icon = "⚔" },
@@ -80,6 +82,8 @@ local App = {
 	dead = false,
 	language = "id",
 	menuKey = Enum.KeyCode.RightShift,
+	minimizeKey = Enum.KeyCode.RightControl,
+	minimized = false,
 	menuListening = false,
 	bindingFeature = nil,
 	bindingListening = false,
@@ -98,7 +102,7 @@ local App = {
 	drawings = {},
 	unloadHooks = {},
 	safeMode = true,
-	kickShieldEnabled = true,
+	kickShieldEnabled = false,
 }
 
 -- Re-run cleanup from a previous execution.
@@ -158,6 +162,9 @@ local STRINGS = {
 		["ui.player"] = "Player",
 		["ui.version"] = "Version",
 		["ui.menuKey"] = "Menu key",
+		["ui.minimize"] = "Minimize",
+		["ui.minimizeKey"] = "Minimize key",
+		["log.minimizeKey"] = "Minimize key set.",
 		["ui.language"] = "Language",
 		["ui.pressKey"] = "Press a key...",
 		["ui.saveConfig"] = "Save",
@@ -241,11 +248,13 @@ local STRINGS = {
 		["setting.safeMode"] = "Safe mode",
 		["setting.safeModeDesc"] = "Caps multipliers and disables high-risk actions.",
 		["setting.kickShield"] = "Kick shield",
-		["setting.kickShieldDesc"] = "Blocks client-side Kick and Destroy. Server kicks cannot be stopped.",
+		["setting.kickShieldDesc"] = "Swallows client-side Kick calls. Server kicks cannot be stopped. Off by default for stability.",
 		["setting.showNames"] = "Show names",
 		["setting.showDistance"] = "Show distance",
 		["setting.showTracer"] = "Show tracers",
 		["setting.tracerDesc"] = "Line from your screen edge to the target.",
+		["setting.showFacing"] = "Facing direction",
+		["setting.facingDesc"] = "Draws a line in the direction each player is looking.",
 		["setting.predict"] = "Predict landing",
 		["setting.predictDesc"] = "Uses velocity and gravity; collisions can change it.",
 		["setting.zHotkey"] = "Z hotkey",
@@ -297,6 +306,9 @@ local STRINGS = {
 		["ui.player"] = "Pemain",
 		["ui.version"] = "Versi",
 		["ui.menuKey"] = "Tombol menu",
+		["ui.minimize"] = "Minimalkan",
+		["ui.minimizeKey"] = "Tombol minimize",
+		["log.minimizeKey"] = "Tombol minimize diatur.",
 		["ui.language"] = "Bahasa",
 		["ui.pressKey"] = "Tekan tombol...",
 		["ui.saveConfig"] = "Simpan",
@@ -380,11 +392,13 @@ local STRINGS = {
 		["setting.safeMode"] = "Mode aman",
 		["setting.safeModeDesc"] = "Membatasi pengali dan menonaktifkan aksi berisiko.",
 		["setting.kickShield"] = "Perisai kick",
-		["setting.kickShieldDesc"] = "Memblokir Kick dan Destroy dari sisi klien. Kick dari server tidak bisa dicegah.",
+		["setting.kickShieldDesc"] = "Menelan panggilan Kick dari sisi klien. Kick dari server tidak bisa dicegah. Default mati demi stabilitas.",
 		["setting.showNames"] = "Tampilkan nama",
 		["setting.showDistance"] = "Tampilkan jarak",
 		["setting.showTracer"] = "Tampilkan garis",
 		["setting.tracerDesc"] = "Garis dari tepi layar ke target.",
+		["setting.showFacing"] = "Arah hadap",
+		["setting.facingDesc"] = "Menarik garis ke arah pandang tiap pemain.",
 		["setting.predict"] = "Prediksi jatuh",
 		["setting.predictDesc"] = "Memakai kecepatan dan gravitasi; tabrakan bisa mengubahnya.",
 		["setting.zHotkey"] = "Hotkey Z",
@@ -816,6 +830,28 @@ local function createWindow(config)
 		titleLabel.Size = UDim2.new(1, -60, 1, 0)
 	end
 
+	local minimizeButton
+	if config.onMinimize then
+		minimizeButton = create("TextButton", {
+			Name = "Minimize",
+			Size = UDim2.fromOffset(26, 26),
+			Position = UDim2.new(1, config.onClose and -66 or -36, 0.5, -13),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.Gotham,
+			TextSize = 18,
+			TextColor3 = COLORS.subtext,
+			Text = "–",
+			AutoButtonColor = false,
+		}, header)
+		connect(minimizeButton.MouseEnter, function()
+			minimizeButton.TextColor3 = COLORS.text
+		end)
+		connect(minimizeButton.MouseLeave, function()
+			minimizeButton.TextColor3 = COLORS.subtext
+		end)
+		connect(minimizeButton.MouseButton1Click, config.onMinimize)
+	end
+
 	local closeButton
 	if config.onClose then
 		closeButton = create("TextButton", {
@@ -854,11 +890,48 @@ local function createWindow(config)
 		Body = body,
 		Title = titleLabel,
 		Close = closeButton,
+		Minimize = minimizeButton,
 		Scale = frame,
 	}
 	widgets[#widgets + 1] = widget
 	return widget
 end
+
+-- Floating logo shown while the menu is minimized.
+local floatingLogo = create("TextButton", {
+	Name = "Logo",
+	Size = UDim2.fromOffset(52, 52),
+	Position = UDim2.new(1, -22, 1, -22),
+	AnchorPoint = Vector2.new(1, 1),
+	BackgroundColor3 = COLORS.window,
+	BackgroundTransparency = 0.06,
+	BorderSizePixel = 0,
+	AutoButtonColor = false,
+	Text = "P",
+	Font = Enum.Font.GothamBold,
+	TextSize = 22,
+	TextColor3 = theme.accent,
+	Visible = false,
+	ZIndex = 40,
+}, root)
+corner(floatingLogo, 26)
+local logoStroke = stroke(floatingLogo, 0.45)
+registerGlass(floatingLogo, 0.10, 0.12)
+onAccent(function(color)
+	floatingLogo.TextColor3 = color
+	logoStroke.Color = color
+end)
+connect(floatingLogo.MouseEnter, function()
+	tween(floatingLogo, TweenInfo.new(0.12), { BackgroundTransparency = 0.0 })
+end)
+connect(floatingLogo.MouseLeave, function()
+	tween(floatingLogo, TweenInfo.new(0.12), { BackgroundTransparency = 0.06 })
+end)
+connect(floatingLogo.MouseButton1Click, function()
+	if App.SetMinimized then
+		App:SetMinimized(false)
+	end
+end)
 
 local function makePressButton(parent, config)
 	local button = create("TextButton", {
@@ -985,7 +1058,41 @@ local mainWindow = createWindow({
 	onClose = function()
 		App.SetOpen(false)
 	end,
+	onMinimize = function()
+		if App.SetMinimized then
+			App:SetMinimized(true)
+		end
+	end,
 })
+
+-- Language chip in the header so the toggle is always one click away.
+local languageChip = create("TextButton", {
+	Name = "LanguageChip",
+	Size = UDim2.fromOffset(30, 22),
+	Position = UDim2.new(1, -98, 0.5, -11),
+	BackgroundColor3 = COLORS.control,
+	BackgroundTransparency = 0.25,
+	BorderSizePixel = 0,
+	AutoButtonColor = false,
+	Font = Enum.Font.GothamBold,
+	TextSize = 10,
+	TextColor3 = theme.accent,
+	Text = App.language == "en" and "EN" or "ID",
+}, mainWindow.Header)
+corner(languageChip, 6)
+local languageChipStroke = stroke(languageChip, 0.7)
+onAccent(function(color)
+	languageChip.TextColor3 = color
+	languageChipStroke.Color = color
+end)
+connect(languageChip.MouseButton1Click, function()
+	if App.SetLanguage then
+		App:SetLanguage(App.language == "en" and "id" or "en")
+	end
+end)
+App.languageListeners[#App.languageListeners + 1] = function(code)
+	languageChip.Text = code == "en" and "EN" or "ID"
+end
 
 local tabBar = create("Frame", {
 	Name = "Tabs",
@@ -1518,6 +1625,8 @@ function Feature:AddSlider(config)
 		id = config.id,
 		kind = "slider",
 		Value = value,
+		min = minimum,
+		max = maximum,
 	}
 	function control:SetValue(nextValue)
 		render(nextValue)
@@ -2333,8 +2442,8 @@ end)
 -- Info widget.
 local infoWindow = create("CanvasGroup", {
 	Name = "Info",
-	Size = UDim2.fromOffset(250, 112),
-	Position = UDim2.new(0, 14, 1, -130),
+	Size = UDim2.fromOffset(250, 128),
+	Position = UDim2.new(0, 14, 1, -146),
 	BackgroundColor3 = COLORS.window,
 	BorderSizePixel = 0,
 	GroupTransparency = 1,
@@ -2415,8 +2524,28 @@ onAccent(function(color)
 	menuBadge.TextColor3 = color
 end)
 
+local minimizeBadge = create("TextButton", {
+	Name = "MinimizeKey",
+	Size = UDim2.fromOffset(132, 18),
+	Position = UDim2.fromOffset(58, 62),
+	BackgroundColor3 = COLORS.control,
+	BackgroundTransparency = 0.2,
+	BorderSizePixel = 0,
+	Font = Enum.Font.GothamMedium,
+	TextSize = 10,
+	TextColor3 = theme.accent,
+	Text = "",
+	AutoButtonColor = false,
+}, infoWindow)
+corner(minimizeBadge, 4)
+padding(minimizeBadge, 6, 0, 6, 0)
+onAccent(function(color)
+	minimizeBadge.TextColor3 = color
+end)
+
 function App.RefreshMenuBadge()
 	menuBadge.Text = tr("ui.menuKey") .. "  " .. shortKeyName(App.menuKey)
+	minimizeBadge.Text = tr("ui.minimizeKey") .. "  " .. shortKeyName(App.minimizeKey)
 end
 App.RefreshMenuBadge()
 App.languageListeners[#App.languageListeners + 1] = App.RefreshMenuBadge
@@ -2425,11 +2554,16 @@ connect(menuBadge.MouseButton1Click, function()
 		App.OpenKeybind(nil)
 	end
 end)
+connect(minimizeBadge.MouseButton1Click, function()
+	if App.OpenKeybind then
+		App.OpenKeybind(nil, "minimize")
+	end
+end)
 
 local languageSwitch = makeSegmented(infoWindow, {
 	name = "Language",
 	size = UDim2.fromOffset(112, 24),
-	position = UDim2.fromOffset(12, 78),
+	position = UDim2.fromOffset(12, 94),
 	options = {
 		{ key = "lang.en", value = "en" },
 		{ key = "lang.id", value = "id" },
@@ -2470,7 +2604,7 @@ for index, icon in ipairs(iconButtons) do
 	local button = makePressButton(infoWindow, {
 		Name = icon.id,
 		Size = UDim2.fromOffset(20, 24),
-		Position = UDim2.fromOffset(132 + (index - 1) * 26, 78),
+		Position = UDim2.fromOffset(132 + (index - 1) * 26, 94),
 		Text = icon.text,
 		textSize = 12,
 		textColor = icon.danger and COLORS.danger or COLORS.subtext,
@@ -3195,7 +3329,7 @@ App.overlays = {
 }
 
 function App:SyncPanels()
-	if not self.open then
+	if not self.open or self.minimized then
 		return
 	end
 	for _, overlay in ipairs(self.overlays) do
@@ -3220,6 +3354,33 @@ function App.TogglePanel(name)
 	App:SyncPanels()
 end
 
+-- Minimize collapses every panel down to the floating logo.
+function App:SetMinimized(value)
+	value = value and true or false
+	if self.dead or not self.open or self.minimized == value then
+		return
+	end
+	self.minimized = value
+	if value then
+		self.listening = false
+		self.activePicker = nil
+		self.compactSlider = nil
+		for _, overlay in ipairs(self.overlays) do
+			overlay.frame.Visible = false
+		end
+		floatingLogo.Visible = true
+		tween(blur, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = 0,
+		})
+	else
+		floatingLogo.Visible = false
+		self:SyncPanels()
+		tween(blur, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = 16,
+		})
+	end
+end
+
 function App.OpenConfig()
 	App.panels.config = true
 	App:SyncPanels()
@@ -3235,6 +3396,11 @@ function App.RefreshKeybindPanel()
 		modeRow.Visible = false
 		clearBindButton.Visible = false
 		bindKeyButton.Text = App.listening and tr("ui.listening") or shortKeyName(App.menuKey)
+	elseif App.bindingKind == "minimize" then
+		keybindFeatureLabel.Text = tr("ui.minimizeKey")
+		modeRow.Visible = false
+		clearBindButton.Visible = false
+		bindKeyButton.Text = App.listening and tr("ui.listening") or shortKeyName(App.minimizeKey)
 	else
 		if not feature then
 			return
@@ -3264,15 +3430,21 @@ function App.FinishBind(keyCode, clear)
 			App:RefreshMenuBadge()
 			App:Log(tr("log.menuKey"))
 		end
+	elseif App.bindingKind == "minimize" then
+		if keyCode then
+			App.minimizeKey = keyCode
+			App:RefreshMenuBadge()
+			App:Log(tr("log.minimizeKey"))
+		end
 	elseif App.bindingFeature then
 		App.bindingFeature:SetKeybind(clear and nil or keyCode, true)
 	end
 	App:RefreshKeybindPanel()
 end
 
-function App.OpenKeybind(feature)
+function App.OpenKeybind(feature, kind)
 	App.bindingFeature = feature
-	App.bindingKind = feature and "feature" or "menu"
+	App.bindingKind = kind or (feature and "feature" or "menu")
 	App.panels.keybind = true
 	App:SyncPanels()
 	App:StartListening()
@@ -3313,14 +3485,20 @@ function App.SetOpen(open)
 	if open then
 		root.Visible = true
 		rootScale.Scale = responsiveScale
-		App:SyncPanels()
+		if App.minimized then
+			floatingLogo.Visible = true
+		else
+			App:SyncPanels()
+		end
 		tween(blur, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-			Size = 16,
+			Size = App.minimized and 0 or 16,
 		})
 	else
 		App.listening = false
 		App.activePicker = nil
 		App.compactSlider = nil
+		App.minimized = false
+		floatingLogo.Visible = false
 		tween(blur, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 			Size = 0,
 		})
@@ -3349,6 +3527,7 @@ function App:Serialize()
 		accent = theme.accent:ToHex(),
 		glass = theme.glass,
 		menuKey = App.menuKey.Name,
+		minimizeKey = App.minimizeKey.Name,
 		customThemes = App.customThemes,
 		features = {},
 	}
@@ -3389,6 +3568,15 @@ function App:ApplyConfig(data)
 		end)
 		if ok and keyCode then
 			App.menuKey = keyCode
+			App:RefreshMenuBadge()
+		end
+	end
+	if type(data.minimizeKey) == "string" then
+		local ok, keyCode = pcall(function()
+			return Enum.KeyCode[data.minimizeKey]
+		end)
+		if ok and keyCode then
+			App.minimizeKey = keyCode
 			App:RefreshMenuBadge()
 		end
 	end
@@ -3467,6 +3655,13 @@ connect(UserInputService.InputBegan, function(input, gameProcessed)
 		return
 	end
 
+	if isKeyboard and keyCode == App.minimizeKey then
+		if App.open then
+			App:SetMinimized(not App.minimized)
+		end
+		return
+	end
+
 	if isKeyboard and keyCode == Enum.KeyCode.Slash and App.open then
 		searchInput:CaptureFocus()
 		return
@@ -3537,7 +3732,7 @@ local ATTRIBUTE_BY_FEATURE = {
 
 -- Safety caps applied while safe mode is enabled.
 local SAFE_MULTIPLIER_CAP = 3
-local SAFE_HITBOX_CAP = 2
+local SAFE_HITBOX_CAP = 2.5
 local SAFE_CAP_BY_ATTRIBUTE = {
 	GameSpeedMultiplier = 1.75,
 	GameJumpPowerMultiplier = 2,
@@ -3863,7 +4058,9 @@ end
 
 onAccent(function(color)
 	for _, drawing in ipairs(accentDrawings) do
-		drawing.Color = color
+		pcall(function()
+			drawing.Color = color
+		end)
 	end
 end)
 
@@ -3907,6 +4104,11 @@ local function getPlayerPool(player)
 			Transparency = 0.35,
 			Visible = false,
 		}),
+		facing = newAccentDrawing("Line", {
+			Thickness = 2,
+			Transparency = 0.2,
+			Visible = false,
+		}),
 	}
 	playerEspPool[player] = pool
 	return pool
@@ -3919,7 +4121,27 @@ local function hidePlayerPool(pool)
 	pool.name.Visible = false
 	pool.distance.Visible = false
 	pool.tracer.Visible = false
+	pool.facing.Visible = false
 end
+
+-- Free the drawings of players who left so the pool cannot grow forever.
+connect(Players.PlayerRemoving, function(player)
+	local pool = playerEspPool[player]
+	if not pool then
+		return
+	end
+	for _, line in ipairs(pool.lines) do
+		pcall(function()
+			line:Destroy()
+		end)
+	end
+	for _, object in ipairs({ pool.name, pool.distance, pool.tracer, pool.facing }) do
+		pcall(function()
+			object:Destroy()
+		end)
+	end
+	playerEspPool[player] = nil
+end)
 
 local ballMarker = newAccentDrawing("Circle", {
 	Thickness = 1.5,
@@ -3968,6 +4190,7 @@ local function updatePlayerEsp(camera)
 	local showNames = feature.values.showNames ~= false
 	local showDistance = feature.values.showDistance ~= false
 	local showTracer = feature.values.showTracer ~= false
+	local showFacing = feature.values.showFacing ~= false
 	local viewport = camera.ViewportSize
 	local used = {}
 
@@ -4036,6 +4259,18 @@ local function updatePlayerEsp(camera)
 						pool.tracer.From = Vector2.new(viewport.X * 0.5, viewport.Y)
 						pool.tracer.To = Vector2.new(centerX, maxY)
 						pool.tracer.Visible = showTracer
+						local rootPart = character:FindFirstChild("HumanoidRootPart")
+						local facingVisible = false
+						if showFacing and rootPart then
+							local origin = camera:WorldToViewportPoint(rootPart.Position)
+							local tip = camera:WorldToViewportPoint(rootPart.Position + rootPart.CFrame.LookVector * 4)
+							if origin.Z > 0 and tip.Z > 0 then
+								pool.facing.From = Vector2.new(origin.X, origin.Y)
+								pool.facing.To = Vector2.new(tip.X, tip.Y)
+								facingVisible = true
+							end
+						end
+						pool.facing.Visible = facingVisible
 					else
 						local pool = playerEspPool[player]
 						if pool then
@@ -4369,6 +4604,12 @@ playerEsp:AddCheckbox({
 	descriptionKey = "setting.tracerDesc",
 	default = false,
 })
+playerEsp:AddCheckbox({
+	id = "showFacing",
+	nameKey = "setting.showFacing",
+	descriptionKey = "setting.facingDesc",
+	default = true,
+})
 
 local ballEsp = makeFeature(visualsTab, {
 	id = "ballEsp",
@@ -4432,7 +4673,7 @@ hitboxExtender:AddSlider({
 	nameKey = "setting.size",
 	descriptionKey = "setting.sizeDesc",
 	min = 1,
-	max = 4,
+	max = 5,
 	step = 0.1,
 	default = 1.6,
 	callback = function()
@@ -4604,52 +4845,57 @@ makeFeature(utilityTab, {
 	callback = setAirRotate,
 })
 
--- Protection: safe caps, client-side kick shield and panic unload.
+-- Protection: safe caps, guarded Kick swallow and panic unload.
 local kickShieldState = {}
 App.kickShield = kickShieldState
 
-local function uninstallKickShield()
-	if not kickShieldState.kick then
-		return
-	end
-	if env.restore then
-		pcall(env.restore, localPlayer.Kick)
-	elseif env.hook and kickShieldState.originalKick then
-		pcall(env.hook, localPlayer.Kick, kickShieldState.originalKick)
-	end
-	kickShieldState.kick = false
-end
-
+-- Kick is swallowed through __namecall, never by hooking Player.Kick. A direct
+-- hookfunction on that C method fires from Roblox's core threads during a
+-- server join, where executor globals are not safe, and it crashed the client.
 local function installKickShield()
-	if kickShieldState.kick then
+	if kickShieldState.installed then
+		kickShieldState.kick = true
 		return
 	end
-	if not env.hook then
+	if not (env.hookMeta and env.namecall) then
 		App:Log(tr("log.kickUnsupported"))
 		return
 	end
 	local wrap = env.cclosure or function(callback)
 		return callback
 	end
-	local player = localPlayer
-	local hookWrapper = wrap(function(self, reason)
-		if self == player then
+	local okWrap, hookWrapper = pcall(wrap, function(self, ...)
+		if kickShieldState.kick and self == localPlayer and env.namecall() == "Kick" then
 			App:Log(tr("log.kickBlocked"))
 			return
 		end
-		return kickShieldState.originalKick(self, reason)
+		return kickShieldState.original(self, ...)
 	end)
-	local ok, original = pcall(env.hook, player.Kick, hookWrapper)
-	if ok and original then
-		kickShieldState.originalKick = original
-		kickShieldState.kick = true
-		if env.hideStack then
-			pcall(env.hideStack, hookWrapper, true)
-		end
+	if not okWrap or type(hookWrapper) ~= "function" then
+		App:Log(tr("log.kickUnsupported"))
+		return
+	end
+	local ok, original = pcall(env.hookMeta, game, "__namecall", hookWrapper)
+	if not ok or type(original) ~= "function" or original == hookWrapper then
+		App:Log(tr("log.kickUnsupported"))
+		return
+	end
+	kickShieldState.original = original
+	kickShieldState.installed = true
+	kickShieldState.kick = true
+end
+
+local function setKickShield(enabled)
+	if enabled then
+		installKickShield()
+	else
+		kickShieldState.kick = false
 	end
 end
 
-App.unloadHooks[#App.unloadHooks + 1] = uninstallKickShield
+App.unloadHooks[#App.unloadHooks + 1] = function()
+	kickShieldState.kick = false
+end
 
 local protection = makeFeature(utilityTab, {
 	id = "protection",
@@ -4681,14 +4927,10 @@ protection:AddCheckbox({
 	id = "kickShield",
 	nameKey = "setting.kickShield",
 	descriptionKey = "setting.kickShieldDesc",
-	default = true,
+	default = false,
 	callback = function(value)
 		App.kickShieldEnabled = value
-		if value then
-			installKickShield()
-		else
-			uninstallKickShield()
-		end
+		setKickShield(value)
 	end,
 })
 protection:AddButton({
