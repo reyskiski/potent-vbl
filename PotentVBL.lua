@@ -55,7 +55,7 @@ end
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 -- Constants.
-local VERSION = "1.2.0"
+local VERSION = "1.2.1"
 local CONFIG_FILE = "potent_volleyball_legends.json"
 local TABS = {
 	{ key = "combat", labelKey = "tab.combat", icon = "⚔" },
@@ -511,15 +511,6 @@ end
 local function onAccent(callback)
 	App.accentListeners[#App.accentListeners + 1] = callback
 	callback(theme.accent)
-end
-
-local function onGlass(callback)
-	App.glassListeners[#App.glassListeners + 1] = callback
-	callback(theme.glass)
-end
-
-local function onTheme(callback)
-	App.themeListeners[#App.themeListeners + 1] = callback
 end
 
 local function applyAccent()
@@ -1102,7 +1093,7 @@ local tabBar = create("Frame", {
 	BackgroundTransparency = 1,
 	AutomaticSize = Enum.AutomaticSize.X,
 }, mainWindow.Header)
-local tabLayout = create("UIListLayout", {
+create("UIListLayout", {
 	FillDirection = Enum.FillDirection.Horizontal,
 	Padding = UDim.new(0, 8),
 	SortOrder = Enum.SortOrder.LayoutOrder,
@@ -1337,7 +1328,7 @@ widgets[#widgets + 1] = {
 	Frame = searchWindow,
 }
 
-local searchIcon = create("TextLabel", {
+create("TextLabel", {
 	Name = "Icon",
 	Size = UDim2.fromOffset(30, 38),
 	Position = UDim2.fromOffset(8, 0),
@@ -2479,7 +2470,7 @@ task.spawn(function()
 	end
 end)
 
-local nameLabel = create("TextLabel", {
+create("TextLabel", {
 	Size = UDim2.new(1, -64, 0, 16),
 	Position = UDim2.fromOffset(58, 10),
 	BackgroundTransparency = 1,
@@ -4387,6 +4378,7 @@ local function updateBallEsp(camera)
 end
 
 -- Combat features.
+do
 local fastSpike
 fastSpike = makeFeature(combatTab, {
 	id = "fastSpike",
@@ -4411,6 +4403,8 @@ fastSpike:AddSlider({
 	end,
 })
 
+end
+do
 local fastDive
 fastDive = makeFeature(combatTab, {
 	id = "fastDive",
@@ -4435,6 +4429,8 @@ fastDive:AddSlider({
 	end,
 })
 
+end
+do
 local jumpPower
 jumpPower = makeFeature(combatTab, {
 	id = "jumpPower",
@@ -4459,6 +4455,8 @@ jumpPower:AddSlider({
 	end,
 })
 
+end
+do
 local moveSpeed
 moveSpeed = makeFeature(combatTab, {
 	id = "moveSpeed",
@@ -4483,6 +4481,8 @@ moveSpeed:AddSlider({
 	end,
 })
 
+end
+do
 local servePower
 servePower = makeFeature(combatTab, {
 	id = "servePower",
@@ -4507,6 +4507,8 @@ servePower:AddSlider({
 	end,
 })
 
+end
+do
 local autoHit = makeFeature(combatTab, {
 	id = "autoHit",
 	nameKey = "feature.autoHit.name",
@@ -4522,6 +4524,8 @@ autoHit:AddSlider({
 	default = 9,
 })
 
+end
+do
 local autoBlock = makeFeature(combatTab, {
 	id = "autoBlock",
 	nameKey = "feature.autoBlock.name",
@@ -4555,6 +4559,8 @@ autoBlock:AddSlider({
 	default = 0.4,
 })
 
+end
+do
 local maxServe = makeFeature(combatTab, {
 	id = "maxServe",
 	nameKey = "feature.maxServe.name",
@@ -4575,7 +4581,9 @@ maxServe:AddButton({
 	callback = fireServe,
 })
 
+end
 -- Visual features.
+do
 local playerEsp = makeFeature(visualsTab, {
 	id = "playerEsp",
 	nameKey = "feature.playerEsp.name",
@@ -4611,6 +4619,8 @@ playerEsp:AddCheckbox({
 	default = true,
 })
 
+end
+do
 local ballEsp = makeFeature(visualsTab, {
 	id = "ballEsp",
 	nameKey = "feature.ballEsp.name",
@@ -4633,6 +4643,7 @@ ballEsp:AddCheckbox({
 	default = false,
 })
 
+end
 makeFeature(visualsTab, {
 	id = "ballPredict",
 	nameKey = "feature.ballPredict.name",
@@ -4656,6 +4667,7 @@ makeFeature(visualsTab, {
 	end,
 })
 
+do
 local hitboxExtender = makeFeature(visualsTab, {
 	id = "hitboxExtender",
 	nameKey = "feature.hitboxExtender.name",
@@ -4703,7 +4715,9 @@ hitboxExtender:AddDropdown({
 	end,
 })
 
+end
 -- Utility features.
+do
 local setPower
 setPower = makeFeature(utilityTab, {
 	id = "setPower",
@@ -4728,6 +4742,8 @@ setPower:AddSlider({
 	end,
 })
 
+end
+do
 local blockPower
 blockPower = makeFeature(utilityTab, {
 	id = "blockPower",
@@ -4752,6 +4768,8 @@ blockPower:AddSlider({
 	end,
 })
 
+end
+do
 local bumpPower
 bumpPower = makeFeature(utilityTab, {
 	id = "bumpPower",
@@ -4776,6 +4794,8 @@ bumpPower:AddSlider({
 	end,
 })
 
+end
+do
 local tiltPower
 tiltPower = makeFeature(utilityTab, {
 	id = "tiltPower",
@@ -4800,6 +4820,8 @@ tiltPower:AddSlider({
 	end,
 })
 
+end
+do
 local airRotateConnection
 local function setAirRotate(enabled)
 	if airRotateConnection then
@@ -4845,7 +4867,9 @@ makeFeature(utilityTab, {
 	callback = setAirRotate,
 })
 
+end
 -- Protection: safe caps, guarded Kick swallow and panic unload.
+do
 local kickShieldState = {}
 App.kickShield = kickShieldState
 
@@ -4941,6 +4965,7 @@ protection:AddButton({
 	end,
 })
 
+end
 -- Auto hit and Z serve bindings.
 task.spawn(function()
 	while not App.dead do
