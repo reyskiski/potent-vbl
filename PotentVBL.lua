@@ -55,7 +55,7 @@ end
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 -- Constants.
-local VERSION = "1.2.1"
+local VERSION = "1.2.2"
 local CONFIG_FILE = "potent_volleyball_legends.json"
 local TABS = {
 	{ key = "combat", labelKey = "tab.combat", icon = "⚔" },
@@ -1389,6 +1389,9 @@ function Feature:SetExpanded(expanded)
 		return
 	end
 	self.expanded = expanded
+	if self.chevron then
+		self.chevron.Text = expanded and "▾" or "▸"
+	end
 
 	if self.subTween then
 		self.subTween:Cancel()
@@ -1662,12 +1665,14 @@ function Feature:AddCheckbox(config)
 		Name = "Checkbox_" .. config.id,
 		Size = UDim2.new(1, 0, 0, 18),
 		BackgroundTransparency = 1,
+		Active = true,
 	}, self.sub)
 
 	local textZone = create("Frame", {
 		Size = UDim2.new(1, -32, 0, 0),
 		BackgroundTransparency = 1,
 		AutomaticSize = Enum.AutomaticSize.Y,
+		Active = true,
 	}, row)
 	local textLayout = create("UIListLayout", {
 		Padding = UDim.new(0, 2),
@@ -1751,16 +1756,23 @@ function Feature:AddCheckbox(config)
 			end
 		end
 	end
-	connect(box.InputBegan, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			control:SetValue(not value)
+	local lastToggle = 0
+	local function toggleFromRow(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
 		end
-	end)
-	connect(check.InputBegan, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			control:SetValue(not value)
+		local now = os.clock()
+		if now - lastToggle < 0.12 then
+			return
 		end
-	end)
+		lastToggle = now
+		control:SetValue(not value)
+	end
+	connect(row.InputBegan, toggleFromRow)
+	connect(textZone.InputBegan, toggleFromRow)
+	connect(box.InputBegan, toggleFromRow)
+	connect(check.InputBegan, toggleFromRow)
 
 	render()
 	self.values[config.id] = value
@@ -2035,6 +2047,7 @@ function Feature:AddFeature(config)
 		Size = UDim2.new(1, -44, 0, 0),
 		BackgroundTransparency = 1,
 		AutomaticSize = Enum.AutomaticSize.Y,
+		Active = true,
 	}, header)
 	local textLayout = create("UIListLayout", {
 		Padding = UDim.new(0, 2),
@@ -2052,6 +2065,19 @@ function Feature:AddFeature(config)
 		VerticalAlignment = Enum.VerticalAlignment.Center,
 	}, titleRow)
 
+	local chevron = create("TextButton", {
+		Name = "Chevron",
+		Size = UDim2.fromOffset(14, 14),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		TextColor3 = COLORS.subtext,
+		Text = "▸",
+		AutoButtonColor = false,
+		LayoutOrder = 0,
+	}, titleRow)
+	feature.chevron = chevron
+
 	local title = create("TextLabel", {
 		Size = UDim2.fromOffset(0, 18),
 		BackgroundTransparency = 1,
@@ -2060,6 +2086,8 @@ function Feature:AddFeature(config)
 		TextColor3 = COLORS.text,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		AutomaticSize = Enum.AutomaticSize.X,
+		Active = true,
+		LayoutOrder = 1,
 	}, titleRow)
 	bindText(title, feature.nameKey)
 
@@ -2075,6 +2103,7 @@ function Feature:AddFeature(config)
 		Visible = false,
 		AutoButtonColor = false,
 		AutomaticSize = Enum.AutomaticSize.X,
+		LayoutOrder = 2,
 	}, titleRow)
 	corner(keybindBadge, 4)
 	padding(keybindBadge, 5, 0, 5, 0)
@@ -2101,6 +2130,7 @@ function Feature:AddFeature(config)
 		TextYAlignment = Enum.TextYAlignment.Top,
 		TextWrapped = true,
 		AutomaticSize = Enum.AutomaticSize.Y,
+		Active = true,
 	}, textZone)
 	bindText(description, feature.descKey)
 
@@ -2148,24 +2178,26 @@ function Feature:AddFeature(config)
 	end
 	connect(toggleTrack.InputBegan, clickToggle)
 	connect(toggleKnob.InputBegan, clickToggle)
+	connect(chevron.MouseButton1Click, function()
+		headerIgnoreUntil = os.clock() + 0.12
+		feature:SetExpanded(not feature.expanded)
+	end)
 
 	local function headerInput(input)
 		if os.clock() < headerIgnoreUntil then
 			return
 		end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			feature:SetExpanded(not feature.expanded)
+			feature:SetEnabled(not feature.enabled)
 		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
-			feature:SetExpanded(true)
+			feature:SetExpanded(not feature.expanded)
 		elseif input.UserInputType == Enum.UserInputType.MouseButton3 then
 			if App.OpenKeybind then
 				App.OpenKeybind(feature)
 			end
 		end
 	end
-	connect(header.InputBegan, headerInput)
 	connect(textZone.InputBegan, headerInput)
-	connect(titleRow.InputBegan, headerInput)
 	connect(title.InputBegan, headerInput)
 	connect(description.InputBegan, headerInput)
 
@@ -4056,23 +4088,48 @@ onAccent(function(color)
 end)
 
 local playerEspPool = {}
+local espDrawings = {}
+
+local function trackEspDrawing(object)
+	espDrawings[#espDrawings + 1] = object
+	return object
+end
+
+local function untrackEspDrawing(object)
+	for index = #espDrawings, 1, -1 do
+		if espDrawings[index] == object then
+			table.remove(espDrawings, index)
+		end
+	end
+end
+
+-- Hides every ESP drawing, including ones whose pool registration failed.
+local function hideAllEspDrawings()
+	for _, object in ipairs(espDrawings) do
+		pcall(function()
+			object.Visible = false
+		end)
+	end
+end
 
 local function getPlayerPool(player)
 	local pool = playerEspPool[player]
 	if pool then
 		return pool
 	end
-	local lines = {}
-	for index = 1, 4 do
-		lines[index] = newAccentDrawing("Line", {
-			Thickness = 1,
-			Transparency = 0.15,
-			Visible = false,
-		})
-	end
-	pool = {
-		lines = lines,
-		name = newDrawing("Text", {
+	local created = {}
+	local ok, built = pcall(function()
+		local lines = {}
+		for index = 1, 4 do
+			local line = newAccentDrawing("Line", {
+				Thickness = 1,
+				Transparency = 0.15,
+				Visible = false,
+			})
+			created[#created + 1] = line
+			lines[index] = line
+		end
+		local name = newDrawing("Text", {
 			Size = 12,
 			Center = true,
 			Outline = true,
@@ -4080,8 +4137,9 @@ local function getPlayerPool(player)
 			Color = Color3.new(1, 1, 1),
 			Font = drawingFonts.Plex,
 			Visible = false,
-		}),
-		distance = newDrawing("Text", {
+		})
+		created[#created + 1] = name
+		local distance = newDrawing("Text", {
 			Size = 11,
 			Center = true,
 			Outline = true,
@@ -4089,23 +4147,50 @@ local function getPlayerPool(player)
 			Color = Color3.fromRGB(200, 205, 220),
 			Font = drawingFonts.Plex,
 			Visible = false,
-		}),
-		tracer = newAccentDrawing("Line", {
+		})
+		created[#created + 1] = distance
+		local tracer = newAccentDrawing("Line", {
 			Thickness = 1,
 			Transparency = 0.35,
 			Visible = false,
-		}),
-		facing = newAccentDrawing("Line", {
+		})
+		created[#created + 1] = tracer
+		local facing = newAccentDrawing("Line", {
 			Thickness = 2,
 			Transparency = 0.2,
 			Visible = false,
-		}),
-	}
-	playerEspPool[player] = pool
-	return pool
+		})
+		created[#created + 1] = facing
+		return {
+			lines = lines,
+			name = name,
+			distance = distance,
+			tracer = tracer,
+			facing = facing,
+		}
+	end)
+	if not ok or not built then
+		for _, object in ipairs(created) do
+			pcall(function()
+				object.Visible = false
+			end)
+			pcall(function()
+				object:Destroy()
+			end)
+		end
+		return nil
+	end
+	for _, object in ipairs(created) do
+		trackEspDrawing(object)
+	end
+	playerEspPool[player] = built
+	return built
 end
 
 local function hidePlayerPool(pool)
+	if not pool then
+		return
+	end
 	for _, line in ipairs(pool.lines) do
 		line.Visible = false
 	end
@@ -4125,11 +4210,13 @@ connect(Players.PlayerRemoving, function(player)
 		pcall(function()
 			line:Destroy()
 		end)
+		untrackEspDrawing(line)
 	end
 	for _, object in ipairs({ pool.name, pool.distance, pool.tracer, pool.facing }) do
 		pcall(function()
 			object:Destroy()
 		end)
+		untrackEspDrawing(object)
 	end
 	playerEspPool[player] = nil
 end)
@@ -4176,6 +4263,7 @@ local function updatePlayerEsp(camera)
 		for _, pool in pairs(playerEspPool) do
 			hidePlayerPool(pool)
 		end
+		hideAllEspDrawings()
 		return
 	end
 	local showNames = feature.values.showNames ~= false
@@ -4224,6 +4312,9 @@ local function updatePlayerEsp(camera)
 						and minY < viewport.Y
 					if valid then
 						local pool = getPlayerPool(player)
+						if not pool then
+							continue
+						end
 						used[player] = true
 						local topLeft = Vector2.new(minX, minY)
 						local topRight = Vector2.new(maxX, minY)
@@ -4593,6 +4684,7 @@ local playerEsp = makeFeature(visualsTab, {
 			for _, pool in pairs(playerEspPool) do
 				hidePlayerPool(pool)
 			end
+			hideAllEspDrawings()
 		end
 	end,
 })
