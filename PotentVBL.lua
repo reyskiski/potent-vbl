@@ -62,7 +62,42 @@ local env = {
 	setReadonly = executorApi("setreadonly"),
 	makeWriteable = executorApi("makewriteable"),
 	makeReadonly = executorApi("makereadonly"),
+	hookFunction = executorApi("hookfunction"),
+	restoreFunction = executorApi("restorefunction"),
+	setIdentity = executorApi("setthreadidentity"),
+	getIdentity = executorApi("getthreadidentity"),
+	getGc = executorApi("getgc"),
+	filterGc = executorApi("filtergc"),
 }
+
+-- A module the game already loaded must be fetched with a normal require so the
+-- same table comes back; changing identity first gives a separate copy, and a
+-- hook installed on that copy never runs in game. Identity only drops when the
+-- module is not loaded yet, since then its code would see executor globals.
+function env.requireSecure(moduleScript)
+	-- type() reports "userdata" for Instances; typeof() is the one that says
+	-- "Instance". The guard used to reject every real Instance and silently
+	-- return nil, which is why the hitbox patch never found its module.
+	if typeof(moduleScript) ~= "Instance" then
+		return nil
+	end
+	local okRequire, module = pcall(require, moduleScript)
+	if okRequire then
+		return module
+	end
+	if env.setIdentity and env.getIdentity then
+		local okIdentity, identity = pcall(env.getIdentity)
+		if okIdentity and type(identity) == "number" then
+			pcall(env.setIdentity, 2)
+			local okRetry, retried = pcall(require, moduleScript)
+			pcall(env.setIdentity, identity)
+			if okRetry then
+				return retried
+			end
+		end
+	end
+	return nil
+end
 
 -- Metatable lock toggle used by the manual __namecall fallback.
 function env.setWritable(meta, writable)
@@ -94,7 +129,7 @@ end
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 -- Constants.
-local VERSION = "1.2.8"
+local VERSION = "1.2.9"
 local CONFIG_FILE = "potent_volleyball_legends.json"
 local TABS = {
 	{ key = "combat", labelKey = "tab.combat", icon = "⚔" },
@@ -4030,34 +4065,299 @@ local core = (function()
 		movementState.appliedJumpHeight = nil
 	end
 
-	-- Hitboxes live under ReplicatedStorage.Assets.Hitboxes.
-	local hitboxOriginals = {}
+	-- The hitboxes the game actually reads are Assets.HitboxesNew:
+	-- Default.Assemblies.<Move> and BySpecial.<Special>.Assemblies.<Move>.
+	-- Assets.Hitboxes is an unused flat copy, which is why scaling it changed
+	-- nothing. Tools.Hitbox caches {Offset, Size} per assembly the first time a
+	-- move runs and ClientHitbox builds its Part from that cached Size, so the
+	-- cache entry is the only thing worth changing.
+	local hitboxCacheSizes = {}
+	local reachState = { installed = false, shared = nil }
+	App.hitboxDiag = {}
 
-	local function getHitboxRoot()
-		local assets = ReplicatedStorage:FindFirstChild("Assets")
-		return assets and assets:FindFirstChild("Hitboxes")
+	-- Tools.Hitbox and Common.Physics are game modules; identity drops so they
+	-- cannot reach executor globals. require is tried first, but an executor
+	-- that runs scripts in its own VM hands back a fresh copy - callers fall
+	-- back to findTable, which scans the live GC for the game's real table.
+	local function requireModuleScript(container, name)
+		local moduleScript = container and container:FindFirstChild(name)
+		if not moduleScript or not moduleScript:IsA("ModuleScript") then
+			return nil
+		end
+		return env.requireSecure(moduleScript)
 	end
 
-	local function collectHitboxParts()
-		local entries = {}
-		local root = getHitboxRoot()
-		if not root then
-			return entries
+	-- Shape match instead of an identity match: any table whose named fields
+	-- have the expected types qualifies.
+	local function tableHasShape(candidate, shape)
+		if type(candidate) ~= "table" then
+			return false
 		end
-		for _, folder in ipairs(root:GetChildren()) do
-			local part = folder:FindFirstChild("Part")
-			if part and part:IsA("BasePart") then
-				entries[#entries + 1] = {
-					name = string.lower(folder.Name),
-					label = folder.Name,
-					part = part,
-				}
+		for key, expected in pairs(shape) do
+			local ok, value = pcall(rawget, candidate, key)
+			if not ok or type(value) ~= expected then
+				return false
 			end
 		end
+		return true
+	end
+
+	local function findTable(shape)
+		if env.filterGc then
+			local keys = {}
+			for key in pairs(shape) do
+				keys[#keys + 1] = key
+			end
+			local ok, found = pcall(env.filterGc, "table", { Keys = keys }, true)
+			if ok and tableHasShape(found, shape) then
+				return found
+			end
+		end
+		if env.getGc then
+			local ok, objects = pcall(env.getGc, true)
+			if ok and type(objects) == "table" then
+				for index = #objects, 1, -1 do
+					local candidate = objects[index]
+					if tableHasShape(candidate, shape) then
+						return candidate
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	local HITBOX_SHAPE = { all = "function", get = "function", register = "function", Hitboxes = "table" }
+	local PHYSICS_SHAPE = {
+		canInteract = "function",
+		isPointOnTeamSide = "function",
+		calculateVelocityToLandAtPosition = "function",
+	}
+	local hitboxModule
+
+	local function getHitboxModule()
+		if hitboxModule then
+			return hitboxModule
+		end
+		local module = requireModuleScript(ReplicatedStorage:FindFirstChild("Tools"), "Hitbox")
+		if type(module) ~= "table" or type(module.get) ~= "function" then
+			module = findTable(HITBOX_SHAPE)
+		end
+		if type(module) == "table" and type(module.get) == "function" then
+			hitboxModule = module
+			return module
+		end
+		return nil
+	end
+
+	-- Walks Default first, then every special override.
+	local function collectAssemblies()
+		local entries = {}
+		local assets = ReplicatedStorage:FindFirstChild("Assets")
+		local newRoot = assets and assets:FindFirstChild("HitboxesNew")
+		local seen = {}
+
+		local function addAssemblies(container, specialId)
+			if not container then
+				return
+			end
+			for _, folder in ipairs(container:GetChildren()) do
+				if seen[folder] then
+					continue
+				end
+				local part = folder:FindFirstChild("Part")
+				if part and part:IsA("BasePart") then
+					seen[folder] = true
+					entries[#entries + 1] = {
+						name = string.lower(folder.Name),
+						label = folder.Name,
+						special = specialId,
+						folder = folder,
+						part = part,
+					}
+				end
+			end
+		end
+
+		if newRoot then
+			local default = newRoot:FindFirstChild("Default")
+			addAssemblies(default and default:FindFirstChild("Assemblies"), nil)
+			local bySpecial = newRoot:FindFirstChild("BySpecial")
+			if bySpecial then
+				for _, special in ipairs(bySpecial:GetChildren()) do
+					addAssemblies(special:FindFirstChild("Assemblies"), special.Name)
+				end
+			end
+		end
+
+		if #entries == 0 then
+			local legacy = assets and assets:FindFirstChild("Hitboxes")
+			addAssemblies(legacy, nil)
+		end
+
 		table.sort(entries, function(a, b)
 			return a.label < b.label
 		end)
 		return entries
+	end
+
+	local function scaledSize(base, multiplier)
+		return Vector3.new(
+			math.min(base.X * multiplier, 512),
+			math.min(base.Y * multiplier, 512),
+			math.min(base.Z * multiplier, 512)
+		)
+	end
+
+	-- The cached table is a single shared instance per assembly, so rebuilding
+	-- it here also changes every hitbox the game creates afterwards.
+	local function patchCachedHitboxes(multiplier, move)
+		local diag = App.hitboxDiag
+		local module = getHitboxModule()
+		if type(module) ~= "table" or type(module.get) ~= "function" then
+			if diag then
+				diag.module = tostring(module)
+			end
+			return 0
+		end
+		local ok, all = pcall(module.all)
+		if not ok or type(all) ~= "table" then
+			if diag then
+				diag.allError = tostring(all)
+			end
+			return 0
+		end
+
+		local patched = 0
+		local attempts = 0
+		local function patchMap(map, specialId)
+			if type(map) ~= "table" then
+				return
+			end
+			for moveId in pairs(map) do
+				attempts = attempts + 1
+				local args = {
+					Special = specialId and { Id = specialId } or nil,
+					MoveId = moveId,
+				}
+				local okGet, hitbox = pcall(module.get, args)
+				if okGet and type(hitbox) == "table" and typeof(hitbox.Size) == "Vector3" then
+					-- The cache is the size ClientHitbox actually builds from, so
+					-- the first value seen here is the unscaled base. Template
+					-- Parts are left alone: get() reads them once, and touching
+					-- both made the box scale twice.
+					local base = hitboxCacheSizes[hitbox]
+					if base == nil then
+						base = hitbox.Size
+						hitboxCacheSizes[hitbox] = base
+					end
+					if move == "all" or string.lower(moveId) == string.lower(move) then
+						hitbox.Size = scaledSize(base, multiplier)
+					else
+						hitbox.Size = base
+					end
+					patched = patched + 1
+				end
+			end
+		end
+
+		for specialId, map in pairs(all) do
+			if type(map) == "table" then
+				patchMap(map, specialId ~= "Default" and specialId or nil)
+			end
+		end
+		if diag then
+			diag.attempts = attempts
+			diag.patched = patched
+			diag.bumpCache = tostring(pcall(function()
+				return module.get({ MoveId = "Bump" }).Size
+			end))
+		end
+		return patched
+	end
+
+	-- Physics.canInteract caps reach at 20 studs (30 for Dive) no matter how big
+	-- the hitbox is, so the extender has to lift that ceiling too. The wrapper
+	-- lives in shared so a script reload adopts it instead of stacking a second
+	-- hook on top (which recursed and blew the stack).
+	local function installReachHook()
+		local diag = App.hitboxDiag
+		local physics = requireModuleScript(ReplicatedStorage:FindFirstChild("Common"), "Physics")
+		if type(physics) ~= "table" or type(physics.canInteract) ~= "function" then
+			physics = findTable(PHYSICS_SHAPE)
+		end
+		if type(physics) ~= "table" or type(physics.canInteract) ~= "function" then
+			if diag then
+				diag.physics = tostring(physics)
+			end
+			return false
+		end
+
+		-- Every wrapper we write is linked to the function it replaced, so the
+		-- true original can be recovered after any number of reloads instead of
+		-- nesting wrappers until the stack dies.
+		local links = shared.PotentHitboxReachLinks
+		if type(links) ~= "table" then
+			links = setmetatable({}, { __mode = "k" })
+			shared.PotentHitboxReachLinks = links
+		end
+		local function trueOriginal(candidate)
+			local guard = {}
+			while type(candidate) == "function" and links[candidate] and not guard[candidate] do
+				guard[candidate] = true
+				candidate = links[candidate]
+			end
+			return candidate
+		end
+
+		local state = shared.PotentHitboxReach
+		if type(state) ~= "table" or type(state.wrapper) ~= "function" then
+			state = { enabled = false }
+			state.original = trueOriginal(physics.canInteract)
+			state.wrapper = function(player, moveName, position)
+				if state.enabled then
+					return true
+				end
+				return state.original(player, moveName, position)
+			end
+			links[state.wrapper] = state.original
+			shared.PotentHitboxReach = state
+		end
+
+		local okWrite = pcall(function()
+			physics.canInteract = state.wrapper
+		end)
+		if not okWrite then
+			if diag then
+				diag.writeFailed = true
+			end
+			return false
+		end
+		reachState.installed = true
+		reachState.shared = state
+		return true
+	end
+
+	local function setReach(enabled)
+		-- The wrapper outlives the script in shared, so a reload that never
+		-- installed anything still has to be able to switch it off.
+		local state = reachState.shared or shared.PotentHitboxReach
+		if type(state) == "table" then
+			state.enabled = enabled and true or false
+		end
+	end
+
+	-- get() memoises {Size} per assembly from the template Part, so a table that
+	-- was scaled by a previous run would be read back as if that were the base
+	-- and every reload would grow the box again. Dropping the map makes the next
+	-- get() rebuild straight from the untouched Parts.
+	local function resetHitboxCache()
+		local module = getHitboxModule()
+		if type(module) == "table" and type(module.Hitboxes) == "table" then
+			pcall(function()
+				module.Hitboxes = {}
+			end)
+		end
 	end
 
 	local function applyHitboxes()
@@ -4065,34 +4365,26 @@ local core = (function()
 		if not feature or not feature.enabled then
 			return
 		end
-		local multiplier = feature.values.size or 1.6
+		local multiplier = math.max(feature.values.size or 1.6, 0.1)
 		local move = feature.values.move or "all"
-		for _, entry in ipairs(collectHitboxParts()) do
-			if hitboxOriginals[entry.part] == nil then
-				hitboxOriginals[entry.part] = entry.part.Size
-			end
-			local base = hitboxOriginals[entry.part]
-			if move == "all" or entry.name == string.lower(move) then
-				entry.part.Size = Vector3.new(
-					math.min(base.X * multiplier, 512),
-					math.min(base.Y * multiplier, 512),
-					math.min(base.Z * multiplier, 512)
-				)
-			else
-				entry.part.Size = base
-			end
+		if next(hitboxCacheSizes) == nil then
+			resetHitboxCache()
+		end
+		patchCachedHitboxes(multiplier, move)
+		if installReachHook() then
+			setReach(true)
 		end
 	end
 
 	local function restoreHitboxes()
-		for part, size in pairs(hitboxOriginals) do
-			if part and part.Parent then
-				pcall(function()
-					part.Size = size
-				end)
-			end
+		setReach(false)
+		for hitbox, size in pairs(hitboxCacheSizes) do
+			pcall(function()
+				hitbox.Size = size
+			end)
 		end
-		hitboxOriginals = {}
+		hitboxCacheSizes = {}
+		resetHitboxCache()
 	end
 
 	-- Template hitboxes live outside Workspace, so adornments never render. The
@@ -4389,13 +4681,15 @@ local core = (function()
 		local zero = Vector3.new(0, 0, 0)
 
 		-- Spike keeps the original payload keys (BallId, Key, Timestamp) and only
-		-- swaps the charge/direction fields the server validates.
+		-- swaps the charge/direction fields the server validates. Charge is a
+		-- NumberRange lerp argument, not a 0..1 ratio, so it is passed through
+		-- above 1 on purpose - clamping it was capping every hit at min speed.
 		if move == "Spike" or move == "ServeSpike" then
 			local copy
 			local spike = App.featureById.fastSpike
 			if spike and spike.enabled then
 				copy = copyPayload(payload)
-				copy.Charge = math.clamp(spike.values.charge or 1, 0.05, 1)
+				copy.Charge = math.max(spike.values.charge or 1, 0.05)
 				-- SpecialCharge and ClientCanRunSpecial stay exactly as the game
 				-- computed them. The server re-checks the special spend, so faking
 				-- those two made it drop the whole hit instead of speeding it up.
@@ -4415,15 +4709,16 @@ local core = (function()
 			return copy
 		end
 
-		-- Sets: full charge, straight up, no drift. Same shape the game's own
-		-- assist sends when it wants a clean set.
+		-- Sets: charge straight from the slider, straight up, no drift. Charge is
+		-- fed into Set.VerticalVelocity (NumberRange 5..22.05), so values above 1
+		-- extrapolate the range instead of being ignored.
 		if move == "JumpSet" or move == "Set" then
 			local setFeature = App.featureById.setPower
 			if not (setFeature and setFeature.enabled) then
 				return nil
 			end
 			local copy = copyPayload(payload)
-			copy.Charge = math.clamp(setFeature.values.charge or 1, 0.05, 1)
+			copy.Charge = math.max(setFeature.values.charge or 1, 0.05)
 			copy.SpecialCharge = 0
 			copy.ClientCanRunSpecial = false
 			copy.TiltDirection = up
@@ -4434,15 +4729,15 @@ local core = (function()
 			return copy
 		end
 
-		-- Bumps always go out at charge 0; that is the value the server treats as
-		-- a clean two-touch bump instead of a weak spike.
+		-- Bumps use their own slider now. It defaulted to a hardcoded 0, which
+		-- made the feature indistinguishable from a normal bump.
 		if move == "Bump" then
 			local bump = App.featureById.bumpPower
 			if not (bump and bump.enabled) then
 				return nil
 			end
 			local copy = copyPayload(payload)
-			copy.Charge = 0
+			copy.Charge = math.max(bump.values.charge or 1, 0)
 			copy.SpecialCharge = 0
 			copy.ClientCanRunSpecial = false
 			copy.TiltDirection = up
@@ -4459,7 +4754,7 @@ local core = (function()
 				return nil
 			end
 			local copy = copyPayload(payload)
-			copy.Charge = 1
+			copy.Charge = math.max(block.values.charge or 1, 0)
 			copy.SpecialCharge = 0
 			copy.ClientCanRunSpecial = false
 			return copy
@@ -4477,38 +4772,38 @@ local core = (function()
 			local bump = App.featureById.bumpPower
 			if bump and bump.enabled then
 				copy = copyPayload(payload)
-				copy.Charge = 0
+				copy.Charge = math.max(bump.values.charge or 1, 0)
 			end
 		elseif payload.Move == "Set" or payload.Move == "JumpSet" then
 			local setFeature = App.featureById.setPower
 			if setFeature and setFeature.enabled then
 				copy = copyPayload(payload)
-				copy.Charge = math.clamp(setFeature.values.charge or 1, 0, 1)
+				copy.Charge = math.max(setFeature.values.charge or 1, 0.05)
 			end
 		elseif payload.Move == "Block" then
 			-- Block is a CreateServerHitbox move, so the charge recorded with the
-			-- key has to match the charge sent with Interact. Same 1, both sides.
+			-- key has to match the charge sent with Interact exactly.
 			local block = App.featureById.blockPower
 			if block and block.enabled then
 				copy = copyPayload(payload)
-				copy.Charge = 1
+				copy.Charge = math.max(block.values.charge or 1, 0)
 			end
 		end
 		return copy
 	end
 
-	-- Serve power is the second argument and the game's own call passes a 0..1
-	-- charge there (Toss.executeToss -> GameService:Serve(direction, charge)).
-	-- math.huge makes every velocity multiply out to nan, which is why the serve
-	-- did nothing; 1 is the strongest value the server still understands.
+	-- Serve power is the second argument to GameService:Serve. The game itself
+	-- passes a 0..1 charge from the power bar, but the value is used as a
+	-- multiplier on the serve velocity, so values above 1 are left alone
+	-- instead of being clamped - clamping was what made the feature invisible.
 	servePowerValue = function()
 		local percent = App.featureById.servePower
 		if percent and percent.enabled then
-			return math.clamp((percent.values.percent or 95) / 100, 0.05, 1)
+			return math.max((percent.values.percent or 100) / 100, 0.05)
 		end
 		local maxServe = App.featureById.maxServe
 		if maxServe and maxServe.enabled then
-			return 1
+			return 2
 		end
 		return nil
 	end
@@ -4816,7 +5111,7 @@ local core = (function()
 		if now >= hitboxEntryCache.at then
 			hitboxEntryCache.at = now + 1
 			hitboxEntryCache.map = {}
-			for _, entry in ipairs(collectHitboxParts()) do
+			for _, entry in ipairs(collectAssemblies()) do
 				hitboxEntryCache.map[entry.name] = entry
 			end
 		end
@@ -5332,8 +5627,8 @@ local function buildFeatures()
 		nameKey = "setting.charge",
 		descriptionKey = "setting.chargeDesc",
 		min = 0.3,
-		max = 1,
-		step = 0.05,
+		max = 5,
+		step = 0.1,
 		default = 1,
 	})
 	fastSpike:AddSlider({
@@ -5448,9 +5743,9 @@ local function buildFeatures()
 		nameKey = "setting.powerPercent",
 		descriptionKey = "setting.powerPercentDesc",
 		min = 50,
-		max = 98,
-		step = 1,
-		default = 95,
+		max = 300,
+		step = 5,
+		default = 100,
 	})
 
 	end
@@ -5721,8 +6016,8 @@ local function buildFeatures()
 		nameKey = "setting.charge",
 		descriptionKey = "setting.chargeDesc",
 		min = 0.2,
-		max = 1,
-		step = 0.05,
+		max = 5,
+		step = 0.1,
 		default = 1,
 	})
 
@@ -5739,6 +6034,15 @@ local function buildFeatures()
 			end
 		end,
 	})
+	blockPower:AddSlider({
+		id = "charge",
+		nameKey = "setting.charge",
+		descriptionKey = "setting.chargeDesc",
+		min = 0.5,
+		max = 5,
+		step = 0.1,
+		default = 1,
+	})
 
 	end
 	do
@@ -5752,6 +6056,15 @@ local function buildFeatures()
 				core.installBallHook()
 			end
 		end,
+	})
+	bumpPower:AddSlider({
+		id = "charge",
+		nameKey = "setting.charge",
+		descriptionKey = "setting.chargeDesc",
+		min = 0,
+		max = 5,
+		step = 0.1,
+		default = 1,
 	})
 
 	end
