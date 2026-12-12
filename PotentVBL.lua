@@ -19,13 +19,31 @@ local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
 
 -- Executor compatibility layer. Missing APIs degrade instead of erroring.
--- rawget keeps a sandboxed env with a throwing __index from aborting the load.
+-- rawget keeps a sandboxed env with a throwing __index from aborting the load;
+-- the plain index pass catches executors that expose globals through a metatable.
 local callerEnv = type(getfenv) == "function" and getfenv() or _G
 
 local function executorApi(name)
-	local ok, value = pcall(rawget, callerEnv, name)
-	if ok and type(value) == "function" then
-		return value
+	local sources = { callerEnv, _G }
+	if type(getgenv) == "function" then
+		local ok, sharedEnv = pcall(getgenv)
+		if ok and type(sharedEnv) == "table" and sharedEnv ~= callerEnv then
+			sources[#sources + 1] = sharedEnv
+		end
+	end
+	for _, source in ipairs(sources) do
+		if type(source) == "table" then
+			local ok, value = pcall(rawget, source, name)
+			if ok and type(value) == "function" then
+				return value
+			end
+			local indexOk, indexed = pcall(function()
+				return source[name]
+			end)
+			if indexOk and type(indexed) == "function" then
+				return indexed
+			end
+		end
 	end
 	return nil
 end
@@ -36,13 +54,34 @@ local env = {
 	writeFile = executorApi("writefile"),
 	readFile = executorApi("readfile"),
 	fileExists = executorApi("isfile"),
-	hook = executorApi("hookfunction"),
-	restore = executorApi("restorefunction"),
 	cclosure = executorApi("newcclosure"),
 	hookMeta = executorApi("hookmetamethod"),
 	namecall = executorApi("getnamecallmethod"),
 	checker = executorApi("checkcaller"),
+	rawMeta = executorApi("getrawmetatable"),
+	setReadonly = executorApi("setreadonly"),
+	makeWriteable = executorApi("makewriteable"),
+	makeReadonly = executorApi("makereadonly"),
 }
+
+-- Metatable lock toggle used by the manual __namecall fallback.
+function env.setWritable(meta, writable)
+	if writable then
+		if env.setReadonly then
+			pcall(env.setReadonly, meta, false)
+		end
+		if env.makeWriteable then
+			pcall(env.makeWriteable, meta)
+		end
+	else
+		if env.setReadonly then
+			pcall(env.setReadonly, meta, true)
+		end
+		if env.makeReadonly then
+			pcall(env.makeReadonly, meta)
+		end
+	end
+end
 
 -- Autoload and early injection can run before LocalPlayer exists.
 local localPlayer = Players.LocalPlayer
@@ -55,7 +94,7 @@ end
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 -- Constants.
-local VERSION = "1.2.6"
+local VERSION = "1.2.8"
 local CONFIG_FILE = "potent_volleyball_legends.json"
 local TABS = {
 	{ key = "combat", labelKey = "tab.combat", icon = "⚔" },
@@ -191,6 +230,8 @@ local STRINGS = {
 		["log.copyUnsupported"] = "Clipboard unavailable.",
 		["log.noDrawing"] = "Drawing library unavailable; visuals disabled.",
 		["log.kickUnsupported"] = "Kick shield unsupported by this executor.",
+		["log.powerFail"] = "Power hook failed: %s",
+		["log.powerOn"] = "Power hook active (%s).",
 		["log.safeOff"] = "Safe mode off. High values are now live.",
 		["log.keybinds"] = "VBL keybinds: set %s / dive %s.",
 		["ui.panic"] = "Panic unload",
@@ -212,6 +253,9 @@ local STRINGS = {
 		["feature.blockPower.desc"] = "Forces full block charge and special.",
 		["feature.tiltPower.name"] = "Tilt Power",
 		["feature.tiltPower.desc"] = "Hold A or D to curve the spike.",
+		["feature.powerDiag.name"] = "Power Hook Test",
+		["feature.powerDiag.desc"] = "Installs the ball hook and logs why it fails.",
+		["setting.powerReport"] = "Report",
 		["feature.autoHit.name"] = "Auto Hit",
 		["feature.autoHit.desc"] = "Clicks when the ball is within range.",
 		["feature.autoBlock.name"] = "Auto Block",
@@ -356,6 +400,8 @@ local STRINGS = {
 		["log.copyUnsupported"] = "Clipboard tidak tersedia.",
 		["log.noDrawing"] = "Library Drawing tidak tersedia; visual dinonaktifkan.",
 		["log.kickUnsupported"] = "Perisai kick tidak didukung executor ini.",
+		["log.powerFail"] = "Hook power gagal: %s",
+		["log.powerOn"] = "Hook power aktif (%s).",
 		["log.safeOff"] = "Mode aman mati. Nilai tinggi sekarang aktif.",
 		["log.keybinds"] = "Keybind VBL: set %s / dive %s.",
 		["ui.panic"] = "Unload darurat",
@@ -377,6 +423,9 @@ local STRINGS = {
 		["feature.blockPower.desc"] = "Memaksa charge dan special block penuh.",
 		["feature.tiltPower.name"] = "Kekuatan Tilt",
 		["feature.tiltPower.desc"] = "Tahan A atau D untuk memberi putaran pada spike.",
+		["feature.powerDiag.name"] = "Tes Hook Power",
+		["feature.powerDiag.desc"] = "Memasang hook bola dan mencatat penyebab gagalnya.",
+		["setting.powerReport"] = "Laporan",
 		["feature.autoHit.name"] = "Pukul Otomatis",
 		["feature.autoHit.desc"] = "Klik otomatis saat bola dalam jangkauan.",
 		["feature.autoBlock.name"] = "Block Otomatis",
@@ -4219,6 +4268,7 @@ local core = (function()
 	end
 
 	local servePowerValue
+	local ballHookState = { installed = false, original = nil, internal = false, count = 0, replies = 0, lastMove = nil, lastReply = nil }
 
 	local function fireServe()
 		task.spawn(function()
@@ -4227,14 +4277,19 @@ local core = (function()
 				App:Log(tr("log.maxServeFail"))
 				return
 			end
-			local power = servePowerValue() or 0.95
+			-- Valid serve charge for the button when no feature is on.
+			local power = servePowerValue() or 1
+			local aim = Vector3.new(0, 0, 0)
 			local ok = pcall(function()
+				ballHookState.internal = true
 				if remote:IsA("RemoteFunction") then
-					remote:InvokeServer(nil, power)
+					remote:InvokeServer(aim, power)
 				else
-					remote:FireServer(nil, power)
+					remote:FireServer(aim, power)
 				end
+				ballHookState.internal = false
 			end)
+			ballHookState.internal = false
 			App:Log(ok and tr("log.maxServe") or tr("log.maxServeFail"))
 		end)
 	end
@@ -4244,8 +4299,30 @@ local core = (function()
 	-- Ball remotes. Every power feature funnels through one namecall hook so the
 	-- payload is rewritten right before it leaves the client.
 	local lastMoveState = { name = nil, at = 0 }
-	local ballHookState = { installed = false, original = nil }
 	local ballRemoteCache = { interact = nil, hitbox = nil }
+
+	-- Knit keeps every remote under ReplicatedStorage.Packages. The package
+	-- version in _Index changes between game updates, so fall back to a shape
+	-- scan instead of trusting the pinned name.
+	local function scanRemotes(serviceName, remoteName)
+		local root = ReplicatedStorage:FindFirstChild("Packages")
+		if not root then
+			return nil
+		end
+		for _, descendant in ipairs(root:GetDescendants()) do
+			if descendant.Name == remoteName
+				and (descendant:IsA("RemoteFunction") or descendant:IsA("RemoteEvent"))
+			then
+				local folder = descendant.Parent
+				local service = folder and folder.Parent
+				if folder and folder.Name == "RF"
+					and (not serviceName or (service and service.Name == serviceName))
+				then
+					return descendant
+				end
+			end
+		end
+	end
 
 	local function getBallRemote(serviceName, remoteName)
 		local field = remoteName == "Interact" and "interact" or "hitbox"
@@ -4261,41 +4338,24 @@ local core = (function()
 			ballRemoteCache[field] = direct
 			return direct
 		end
-		local packages = ReplicatedStorage:FindFirstChild("Packages")
-		if packages then
-			for _, descendant in ipairs(packages:GetDescendants()) do
-				if descendant.Name == remoteName
-					and (descendant:IsA("RemoteFunction") or descendant:IsA("RemoteEvent"))
-					and descendant.Parent
-					and descendant.Parent.Name == "RF"
-					and descendant.Parent.Parent
-					and descendant.Parent.Parent.Name == serviceName
-				then
-					ballRemoteCache[field] = descendant
-					return descendant
-				end
-			end
+		local found = scanRemotes(serviceName, remoteName) or scanRemotes(nil, remoteName)
+		if found then
+			ballRemoteCache[field] = found
 		end
-		return nil
+		return found
 	end
 
-	-- Flat camera direction with a small upward bias, so a low contact still
-	-- clears the net. dropDegrees tilts the ball down from there.
+	-- The game reads the spike direction straight from the camera, so keep the
+	-- raw look vector and only bend it downwards by the drop slider.
 	local function getAimVector(dropDegrees)
 		local camera = Workspace.CurrentCamera
 		local look = camera and camera.CFrame.LookVector or Vector3.new(0, 0, -1)
-		local flat = Vector3.new(look.X, 0, look.Z)
-		if flat.Magnitude < 0.01 then
-			flat = Vector3.new(0, 0, -1)
-		else
-			flat = flat.Unit
+		local drop = math.tan(math.rad(math.clamp(dropDegrees or 0, 0, 70)))
+		local aimed = Vector3.new(look.X, look.Y - drop, look.Z)
+		if aimed.Magnitude < 0.01 then
+			return Vector3.new(0, -1, 0)
 		end
-		local drop = math.tan(math.rad(math.clamp(dropDegrees or 0, -30, 60)))
-		local y = 0.18 - drop
-		if y < -0.7 then
-			y = -0.7
-		end
-		return (flat + Vector3.new(0, y, 0)).Unit
+		return aimed.Unit
 	end
 
 	local function copyPayload(payload)
@@ -4323,62 +4383,89 @@ local core = (function()
 		local move = payload.Move
 		lastMoveState.name = string.lower(move)
 		lastMoveState.at = os.clock()
-		local copy = copyPayload(payload)
-		local applied = false
+		local camera = Workspace.CurrentCamera
+		local look = camera and camera.CFrame.LookVector
+		local up = Vector3.new(0, 1, 0)
+		local zero = Vector3.new(0, 0, 0)
 
-		if move == "Spike" then
+		-- Spike keeps the original payload keys (BallId, Key, Timestamp) and only
+		-- swaps the charge/direction fields the server validates.
+		if move == "Spike" or move == "ServeSpike" then
+			local copy
 			local spike = App.featureById.fastSpike
 			if spike and spike.enabled then
-				copy.Charge = math.clamp(spike.values.charge or 1, 0, 1)
-				copy.SpecialCharge = 1
-				copy.ClientCanRunSpecial = true
-				copy.LookVector = getAimVector(spike.values.drop or 0)
-				applied = true
+				copy = copyPayload(payload)
+				copy.Charge = math.clamp(spike.values.charge or 1, 0.05, 1)
+				-- SpecialCharge and ClientCanRunSpecial stay exactly as the game
+				-- computed them. The server re-checks the special spend, so faking
+				-- those two made it drop the whole hit instead of speeding it up.
+				local drop = spike.values.drop or 0
+				if drop > 0 then
+					copy.LookVector = getAimVector(drop)
+				end
 			end
 			local tilt = App.featureById.tiltPower
 			if tilt and tilt.enabled then
 				local direction = tiltFromInput(tilt.values.strength or 1)
 				if direction then
+					copy = copy or copyPayload(payload)
 					copy.TiltDirection = direction
-					applied = true
 				end
 			end
-		elseif move == "JumpSet" or move == "Set" then
-			local setFeature = App.featureById.setPower
-			if setFeature and setFeature.enabled then
-				copy.Charge = math.clamp(setFeature.values.charge or 1, 0, 1)
-				copy.SpecialCharge = 0
-				copy.TiltDirection = Vector3.new(0, 1, 0)
-				copy.MoveDirection = Vector3.new(0, 0, 0)
-				local camera = Workspace.CurrentCamera
-				if camera then
-					copy.LookVector = camera.CFrame.LookVector
-				end
-				applied = true
-			end
-		elseif move == "Bump" then
-			local bump = App.featureById.bumpPower
-			if bump and bump.enabled then
-				copy.Charge = 0
-				copy.SpecialCharge = 0
-				copy.TiltDirection = Vector3.new(0, 1, 0)
-				copy.MoveDirection = Vector3.new(0, 0, 0)
-				local camera = Workspace.CurrentCamera
-				if camera then
-					copy.LookVector = camera.CFrame.LookVector
-				end
-				applied = true
-			end
-		elseif move == "Block" then
-			local block = App.featureById.blockPower
-			if block and block.enabled then
-				copy.Charge = 1
-				copy.SpecialCharge = 1
-				copy.ClientCanRunSpecial = true
-				applied = true
-			end
+			return copy
 		end
-		return applied and copy or nil
+
+		-- Sets: full charge, straight up, no drift. Same shape the game's own
+		-- assist sends when it wants a clean set.
+		if move == "JumpSet" or move == "Set" then
+			local setFeature = App.featureById.setPower
+			if not (setFeature and setFeature.enabled) then
+				return nil
+			end
+			local copy = copyPayload(payload)
+			copy.Charge = math.clamp(setFeature.values.charge or 1, 0.05, 1)
+			copy.SpecialCharge = 0
+			copy.ClientCanRunSpecial = false
+			copy.TiltDirection = up
+			copy.MoveDirection = zero
+			if look then
+				copy.LookVector = look
+			end
+			return copy
+		end
+
+		-- Bumps always go out at charge 0; that is the value the server treats as
+		-- a clean two-touch bump instead of a weak spike.
+		if move == "Bump" then
+			local bump = App.featureById.bumpPower
+			if not (bump and bump.enabled) then
+				return nil
+			end
+			local copy = copyPayload(payload)
+			copy.Charge = 0
+			copy.SpecialCharge = 0
+			copy.ClientCanRunSpecial = false
+			copy.TiltDirection = up
+			copy.MoveDirection = zero
+			if look then
+				copy.LookVector = look
+			end
+			return copy
+		end
+
+		if move == "Block" then
+			local block = App.featureById.blockPower
+			if not (block and block.enabled) then
+				return nil
+			end
+			local copy = copyPayload(payload)
+			copy.Charge = 1
+			copy.SpecialCharge = 0
+			copy.ClientCanRunSpecial = false
+			return copy
+		end
+
+		return nil
 	end
 
 	local function rewriteHitbox(payload)
@@ -4398,50 +4485,99 @@ local core = (function()
 				copy = copyPayload(payload)
 				copy.Charge = math.clamp(setFeature.values.charge or 1, 0, 1)
 			end
+		elseif payload.Move == "Block" then
+			-- Block is a CreateServerHitbox move, so the charge recorded with the
+			-- key has to match the charge sent with Interact. Same 1, both sides.
+			local block = App.featureById.blockPower
+			if block and block.enabled then
+				copy = copyPayload(payload)
+				copy.Charge = 1
+			end
 		end
 		return copy
 	end
 
-	-- Serve power is the second argument; the game expects 0..1, a huge value
-	-- cancels the serve instead of maxing it.
+	-- Serve power is the second argument and the game's own call passes a 0..1
+	-- charge there (Toss.executeToss -> GameService:Serve(direction, charge)).
+	-- math.huge makes every velocity multiply out to nan, which is why the serve
+	-- did nothing; 1 is the strongest value the server still understands.
 	servePowerValue = function()
-		local feature = App.featureById.servePower
-		if feature and feature.enabled then
-			return math.clamp((feature.values.percent or 95) / 100, 0.05, 0.98)
+		local percent = App.featureById.servePower
+		if percent and percent.enabled then
+			return math.clamp((percent.values.percent or 95) / 100, 0.05, 1)
 		end
 		local maxServe = App.featureById.maxServe
 		if maxServe and maxServe.enabled then
-			return 0.95
+			return 1
 		end
 		return nil
 	end
 
-	local function installBallHook()
+	local function payloadKeys(tbl)
+		local list = {}
+		for key, value in pairs(tbl) do
+			list[#list + 1] = tostring(key) .. "=" .. typeof(value)
+		end
+		table.sort(list)
+		return table.concat(list, ", ")
+	end
+
+	-- hookmetamethod first. Executors that refuse it still hand out the raw
+	-- metatable, and writing __namecall there intercepts the same calls.
+	local function installNamecall(wrapper)
+		if env.hookMeta then
+			local ok, original = pcall(env.hookMeta, game, "__namecall", wrapper)
+			if ok and type(original) == "function" and original ~= wrapper then
+				return original, "hookmetamethod"
+			end
+		end
+		if env.rawMeta then
+			local okMeta, meta = pcall(env.rawMeta, game)
+			if okMeta and type(meta) == "table" and type(rawget(meta, "__namecall")) == "function" then
+				local previous = rawget(meta, "__namecall")
+				env.setWritable(meta, true)
+				local okWrite = pcall(rawset, meta, "__namecall", wrapper)
+				env.setWritable(meta, false)
+				if okWrite then
+					return previous, "rawmetatable"
+				end
+			end
+		end
+		return nil
+	end
+
+	local function installBallHook(force)
 		if ballHookState.installed then
 			return true
 		end
-		if not (env.hookMeta and env.namecall) then
+		if not force and os.clock() < (ballHookState.retryAt or 0) then
 			return false
 		end
 		local namecall = env.namecall
+		if not namecall then
+			ballHookState.reason = "getnamecallmethod missing"
+			ballHookState.retryAt = os.clock() + 15
+			App:Log(string.format(tr("log.powerFail"), ballHookState.reason))
+			return false
+		end
 		local interact = getBallRemote("BallService", "Interact")
 		local createHitbox = getBallRemote("BallService", "CreateHitbox")
 		local serve = findServeRemote()
 		if not (interact or createHitbox or serve) then
+			ballHookState.reason = "ball remotes not replicated"
+			ballHookState.retryAt = os.clock() + 2
+			if force then
+				App:Log(string.format(tr("log.powerFail"), ballHookState.reason))
+			end
 			return false
 		end
-		local wrap = env.cclosure or function(callback)
-			return callback
-		end
-		local okWrap, wrapper = pcall(wrap, function(self, ...)
-			if App.dead then
-				return ballHookState.original(self, ...)
+		local handler = function(self, ...)
+			local original = ballHookState.original
+			if not original or App.dead or ballHookState.internal then
+				return original and original(self, ...)
 			end
 			local method = namecall()
-			if (method == "InvokeServer" or method == "FireServer") then
-				if env.checker and env.checker() then
-					return ballHookState.original(self, ...)
-				end
+			if method == "InvokeServer" or method == "FireServer" then
 				-- Remotes can finish replicating after the feature was enabled.
 				if not interact then
 					interact = getBallRemote("BallService", "Interact")
@@ -4453,14 +4589,32 @@ local core = (function()
 					serve = findServeRemote()
 				end
 				if interact and self == interact then
-					local payload = rewriteInteract(select(1, ...))
-					if payload then
-						return ballHookState.original(self, payload, select(2, ...))
+					local payload = select(1, ...)
+					if type(payload) == "table" then
+						ballHookState.count = ballHookState.count + 1
+						if not ballHookState.sampled then
+							ballHookState.sampled = true
+							App:Log("Interact: " .. payloadKeys(payload))
+						end
+					end
+					local copy = rewriteInteract(payload)
+					if copy then
+						-- The server answers the RF with a boolean. A false there is
+						-- the difference between "hook is dead" and "server said no",
+						-- so it gets recorded rather than thrown away.
+						local reply = original(self, copy, select(2, ...))
+						ballHookState.lastMove = copy.Move
+						ballHookState.lastReply = reply
+						if ballHookState.replies < 4 then
+							ballHookState.replies = ballHookState.replies + 1
+							App:Log(string.format("Hit %s -> %s", tostring(copy.Move), tostring(reply)))
+						end
+						return reply
 					end
 				elseif createHitbox and self == createHitbox then
-					local payload = rewriteHitbox(select(1, ...))
-					if payload then
-						return ballHookState.original(self, payload, select(2, ...))
+					local copy = rewriteHitbox(select(1, ...))
+					if copy then
+						return original(self, copy, select(2, ...))
 					end
 				elseif serve and self == serve then
 					local power = servePowerValue()
@@ -4470,22 +4624,43 @@ local core = (function()
 						if args.n < 2 then
 							args.n = 2
 						end
-						return ballHookState.original(self, table.unpack(args, 1, args.n))
+						return original(self, table.unpack(args, 1, args.n))
 					end
 				end
 			end
-			return ballHookState.original(self, ...)
-		end)
-		if not okWrap or type(wrapper) ~= "function" then
-			return false
+			return original(self, ...)
 		end
-		local ok, original = pcall(env.hookMeta, game, "__namecall", wrapper)
-		if not ok or type(original) ~= "function" or original == wrapper then
+
+		-- Plain Luau closure first: the refs install exactly that, and a C
+		-- closure adds a yield hazard on InvokeServer. newcclosure is the
+		-- fallback for executors that insist on one.
+		local variants = { handler }
+		if env.cclosure then
+			local okWrap, wrapped = pcall(env.cclosure, handler)
+			if okWrap and type(wrapped) == "function" then
+				variants[#variants + 1] = wrapped
+			end
+		end
+		local original, strategy
+		for index, variant in ipairs(variants) do
+			original, strategy = installNamecall(variant)
+			if original then
+				strategy = strategy .. (index == 1 and " plain" or " cclosure")
+				break
+			end
+		end
+		if not original then
+			ballHookState.reason = "namecall hook refused"
+			ballHookState.retryAt = os.clock() + 15
+			App:Log(string.format(tr("log.powerFail"), ballHookState.reason))
 			return false
 		end
 		ballHookState.original = original
+		ballHookState.strategy = strategy
 		ballHookState.installed = true
+		ballHookState.reason = nil
 		App.ballHook = ballHookState
+		App:Log(string.format(tr("log.powerOn"), strategy))
 		return true
 	end
 
@@ -4501,6 +4676,33 @@ local core = (function()
 			end
 		end
 		return false
+	end
+
+	-- One line report for the Utility tab button; it is the fastest way to see
+	-- why the ball hook refused to install on a given executor.
+	local function powerDiag()
+		local interact = getBallRemote("BallService", "Interact")
+		local hitbox = getBallRemote("BallService", "CreateHitbox")
+		local serve = findServeRemote()
+		local api = table.concat({
+			"hookmetamethod=" .. tostring(env.hookMeta ~= nil),
+			"getnamecallmethod=" .. tostring(env.namecall ~= nil),
+			"newcclosure=" .. tostring(env.cclosure ~= nil),
+			"rawmetatable=" .. tostring(env.rawMeta ~= nil),
+		}, " ")
+		local remotes = table.concat({
+			"interact=" .. (interact and interact:GetFullName() or "nil"),
+			"hitbox=" .. (hitbox and hitbox:GetFullName() or "nil"),
+			"serve=" .. (serve and serve:GetFullName() or "nil"),
+		}, " ")
+		local hook = table.concat({
+			"installed=" .. tostring(ballHookState.installed),
+			"strategy=" .. tostring(ballHookState.strategy),
+			"reason=" .. tostring(ballHookState.reason),
+			"hits=" .. tostring(ballHookState.count),
+			"last=" .. tostring(ballHookState.lastMove) .. ":" .. tostring(ballHookState.lastReply),
+		}, " ")
+		return api .. " | " .. remotes .. " | " .. hook
 	end
 
 	-- Drawings used by the visuals tab; degrade when the executor has no Drawing library.
@@ -5084,6 +5286,7 @@ local core = (function()
 			fireServe = fireServe,
 			installBallHook = installBallHook,
 			powerFeatureActive = powerFeatureActive,
+			powerDiag = powerDiag,
 			ballHookState = ballHookState,
 			updatePlayerEsp = updatePlayerEsp,
 			updateBallEsp = updateBallEsp,
@@ -5572,6 +5775,33 @@ local function buildFeatures()
 		max = 3,
 		step = 0.1,
 		default = 1,
+	})
+
+	end
+	-- Report button: dumps executor support, remote paths and hook state so a
+	-- failing install can be diagnosed without touching a debugger.
+	do
+	local powerFix = makeFeature(core.utilityTab, {
+		id = "powerDiag",
+		nameKey = "feature.powerDiag.name",
+		descKey = "feature.powerDiag.desc",
+		callback = function(enabled)
+			if enabled then
+				core.installBallHook(true)
+			end
+		end,
+	})
+	powerFix:AddButton({
+		id = "powerReport",
+		nameKey = "setting.powerReport",
+		callback = function()
+			core.installBallHook(true)
+			local report = core.powerDiag()
+			App:Log(report)
+			if env.clipboard then
+				pcall(env.clipboard, report)
+			end
+		end,
 	})
 
 	end
