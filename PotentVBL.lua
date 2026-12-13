@@ -129,7 +129,7 @@ end
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 -- Constants.
-local VERSION = "1.3.0"
+local VERSION = "1.4.0"
 local CONFIG_FILE = "potent_volleyball_legends.json"
 local TABS = {
 	{ key = "combat", labelKey = "tab.combat", icon = "⚔" },
@@ -255,47 +255,29 @@ local STRINGS = {
 		["log.language"] = "Language updated.",
 		["log.theme"] = "Theme updated.",
 		["log.themeSaved"] = "Custom theme saved.",
-		["log.maxServe"] = "Max serve fired.",
-		["log.maxServeFail"] = "Max serve remote not found.",
+		["log.autoHitFail"] = "Auto hit %s failed: %s",
 		["log.loaded"] = "Potent loaded. Press %s to open.",
 		["log.kickBlocked"] = "Kick shield blocked a client-side kick.",
-		["log.banGuardServe"] = "Max serve blocked: safe mode is on.",
 		["log.savedMemory"] = "Config saved in memory (no file API).",
 		["log.loadedMemory"] = "Config loaded from memory.",
 		["log.copyUnsupported"] = "Clipboard unavailable.",
 		["log.noDrawing"] = "Drawing library unavailable; visuals disabled.",
 		["log.kickUnsupported"] = "Kick shield unsupported by this executor.",
-		["log.powerFail"] = "Power hook failed: %s",
-		["log.powerOn"] = "Power hook active (%s).",
-		["log.autoHitFail"] = "Auto hit %s failed: %s",
 		["log.safeOff"] = "Safe mode off. High values are now live.",
 		["log.keybinds"] = "VBL keybinds: set %s / dive %s.",
 		["ui.panic"] = "Panic unload",
-		["feature.fastSpike.name"] = "Fast Spike",
-		["feature.fastSpike.desc"] = "Forces spike charge and aims flat so the ball clears the net.",
+		["feature.facingLock.name"] = "Aim Lock",
+		["feature.facingLock.desc"] = "Turns your character to the camera heading; the server sends the ball along your facing.",
 		["feature.fastDive.name"] = "Fast Dive",
 		["feature.fastDive.desc"] = "Raises dive speed through Multiplier_DiveSpeed.",
 		["feature.jumpPower.name"] = "Jump Power",
 		["feature.jumpPower.desc"] = "Multiplies jump height.",
 		["feature.moveSpeed.name"] = "Move Speed",
 		["feature.moveSpeed.desc"] = "Multiplies movement speed.",
-		["feature.servePower.name"] = "Serve Power",
-		["feature.servePower.desc"] = "Rewrites serve power before it is sent.",
-		["feature.setPower.name"] = "Set Power",
-		["feature.setPower.desc"] = "Full set charge with a straight, camera-aimed set.",
-		["feature.bumpPower.name"] = "Bump Power",
-		["feature.bumpPower.desc"] = "Clean bump: charge 0, straight aim.",
-		["feature.blockPower.name"] = "Block Power",
-		["feature.blockPower.desc"] = "Forces full block charge and special.",
-		["feature.tiltPower.name"] = "Tilt Power",
-		["feature.tiltPower.desc"] = "Hold A or D to curve the spike.",
-		["feature.powerDiag.name"] = "Power Hook Test",
-		["feature.powerDiag.desc"] = "Installs the ball hook and logs why it fails.",
-		["setting.powerReport"] = "Report",
 		["feature.autoHit.name"] = "Auto Hit",
 		["feature.autoHit.desc"] = "Runs the game's own move for you when the ball is within range.",
 		["feature.autoBlock.name"] = "Auto Block",
-		["feature.autoBlock.desc"] = "Blocks when an enemy spike is about to cross the net while you are airborne near it.",
+		["feature.autoBlock.desc"] = "Blocks when an enemy spike is about to cross the net; jumps first so the block can land.",
 		["feature.playerEsp.name"] = "Player ESP",
 		["feature.playerEsp.desc"] = "Boxes, names and tracers for players.",
 		["feature.ballEsp.name"] = "Ball ESP",
@@ -305,27 +287,24 @@ local STRINGS = {
 		["feature.hitboxView.name"] = "Hitbox Viewer",
 		["feature.hitboxView.desc"] = "Draws the selected move hitbox at real scale.",
 		["feature.hitboxExtender.name"] = "Hitbox Extender",
-		["feature.hitboxExtender.desc"] = "Scales hitbox parts for easier contact.",
+		["feature.hitboxExtender.desc"] = "Scales the hitbox the game collides with, so contact lands from farther away.",
 		["feature.airRotate.name"] = "Air Rotate",
 		["feature.airRotate.desc"] = "Keeps rotation enabled while airborne.",
 		["feature.protection.name"] = "Protection",
 		["feature.protection.desc"] = "Safe mode, kick shield and End-key panic unload.",
-		["feature.maxServe.name"] = "Max Serve",
-		["feature.maxServe.desc"] = "Forces 0.95 serve power. Z fires one.",
+		["feature.antiAfk.name"] = "Anti AFK",
+		["feature.antiAfk.desc"] = "Resets the idle timer so the game does not kick you for inactivity.",
+		["feature.rejoin.name"] = "Auto Rejoin",
+		["feature.rejoin.desc"] = "Rejoins the same place on demand.",
+		["setting.rejoinNow"] = "Rejoin now",
+		["log.rejoining"] = "Rejoining the place.",
+		["log.rejoinFail"] = "Rejoin failed.",
 		["setting.multiplier"] = "Multiplier",
 		["setting.multiplierDesc"] = "1.0 keeps the default speed.",
-		["setting.charge"] = "Charge",
-		["setting.chargeDesc"] = "1.0 is the game's maximum charge.",
-		["setting.dropAngle"] = "Drop angle",
-		["setting.dropAngleDesc"] = "Downward tilt in degrees; 0 aims flat at the court.",
-		["setting.powerPercent"] = "Serve power %",
-		["setting.powerPercentDesc"] = "Sent as 0.01-0.98. Above 0.98 cancels the serve.",
 		["setting.scale"] = "Hitbox scale",
 		["setting.scaleDesc"] = "0.10 matches the hitbox size used in play.",
 		["setting.preview"] = "Preview",
 		["setting.previewDesc"] = "Auto follows your last move.",
-		["setting.tiltStrength"] = "Curve strength",
-		["setting.tiltStrengthDesc"] = "A/D curve amount on the spike.",
 		["setting.size"] = "Size multiplier",
 		["setting.sizeDesc"] = "Scales each hitbox from its original size.",
 		["setting.move"] = "Move",
@@ -346,6 +325,8 @@ local STRINGS = {
 		["setting.blockReachDesc"] = "How far sideways the incoming ball can be. Studs.",
 		["setting.blockWindow"] = "Trigger window",
 		["setting.blockWindowDesc"] = "Seconds before the ball reaches the net to press block.",
+		["setting.blockJump"] = "Jump first",
+		["setting.blockJumpDesc"] = "Jumps when the spike is close so the block is airborne.",
 		["setting.safeMode"] = "Safe mode",
 		["setting.safeModeDesc"] = "Caps power, speed and jump values at safe limits.",
 		["setting.kickShield"] = "Kick shield",
@@ -358,9 +339,6 @@ local STRINGS = {
 		["setting.facingDesc"] = "Draws a line in the direction each player is looking.",
 		["setting.predict"] = "Predict landing",
 		["setting.predictDesc"] = "Uses velocity and gravity; collisions can change it.",
-		["setting.zHotkey"] = "Z hotkey",
-		["setting.zHotkeyDesc"] = "Press Z to fire the serve.",
-		["setting.serveNow"] = "Serve now",
 		["move.all"] = "All",
 		["move.spike"] = "Spike",
 		["move.dive"] = "Dive",
@@ -426,47 +404,29 @@ local STRINGS = {
 		["log.language"] = "Bahasa diperbarui.",
 		["log.theme"] = "Tema diperbarui.",
 		["log.themeSaved"] = "Tema kustom disimpan.",
-		["log.maxServe"] = "Servis maksimal ditembak.",
-		["log.maxServeFail"] = "Remote servis tidak ditemukan.",
 		["log.loaded"] = "Potent dimuat. Tekan %s untuk membuka.",
 		["log.kickBlocked"] = "Perisai kick memblokir kick dari sisi klien.",
-		["log.banGuardServe"] = "Servis maksimal diblokir: mode aman aktif.",
 		["log.savedMemory"] = "Config disimpan di memori (tanpa file API).",
 		["log.loadedMemory"] = "Config dimuat dari memori.",
 		["log.copyUnsupported"] = "Clipboard tidak tersedia.",
 		["log.noDrawing"] = "Library Drawing tidak tersedia; visual dinonaktifkan.",
 		["log.kickUnsupported"] = "Perisai kick tidak didukung executor ini.",
-		["log.powerFail"] = "Hook power gagal: %s",
-		["log.powerOn"] = "Hook power aktif (%s).",
 		["log.autoHitFail"] = "Pukul otomatis %s gagal: %s",
 		["log.safeOff"] = "Mode aman mati. Nilai tinggi sekarang aktif.",
 		["log.keybinds"] = "Keybind VBL: set %s / dive %s.",
 		["ui.panic"] = "Unload darurat",
-		["feature.fastSpike.name"] = "Spike Cepat",
-		["feature.fastSpike.desc"] = "Mematikan charge spike dan membidik datar agar bola melewati net.",
+		["feature.facingLock.name"] = "Kunci Bidik",
+		["feature.facingLock.desc"] = "Memutar karakter ke arah kamera; server mengirim bola sesuai arah hadap.",
 		["feature.fastDive.name"] = "Dive Cepat",
 		["feature.fastDive.desc"] = "Menaikkan kecepatan dive lewat Multiplier_DiveSpeed.",
 		["feature.jumpPower.name"] = "Kekuatan Lompat",
 		["feature.jumpPower.desc"] = "Mengalikan tinggi lompatan.",
 		["feature.moveSpeed.name"] = "Kecepatan Gerak",
 		["feature.moveSpeed.desc"] = "Mengalikan kecepatan gerak.",
-		["feature.servePower.name"] = "Kekuatan Servis",
-		["feature.servePower.desc"] = "Menulis ulang kekuatan servis sebelum dikirim.",
-		["feature.setPower.name"] = "Kekuatan Set",
-		["feature.setPower.desc"] = "Charge set penuh dan arah set lurus ke kamera.",
-		["feature.bumpPower.name"] = "Kekuatan Bump",
-		["feature.bumpPower.desc"] = "Bump bersih: charge 0, arah lurus.",
-		["feature.blockPower.name"] = "Kekuatan Block",
-		["feature.blockPower.desc"] = "Memaksa charge dan special block penuh.",
-		["feature.tiltPower.name"] = "Kekuatan Tilt",
-		["feature.tiltPower.desc"] = "Tahan A atau D untuk memberi putaran pada spike.",
-		["feature.powerDiag.name"] = "Tes Hook Power",
-		["feature.powerDiag.desc"] = "Memasang hook bola dan mencatat penyebab gagalnya.",
-		["setting.powerReport"] = "Laporan",
 		["feature.autoHit.name"] = "Pukul Otomatis",
 		["feature.autoHit.desc"] = "Menjalankan move resmi game saat bola dalam jangkauan.",
 		["feature.autoBlock.name"] = "Block Otomatis",
-		["feature.autoBlock.desc"] = "Block saat spike musuh mau melewati net dan kamu melayang dekat net.",
+		["feature.autoBlock.desc"] = "Block saat spike musuh mau melewati net; lompat dulu supaya block kena.",
 		["feature.playerEsp.name"] = "ESP Pemain",
 		["feature.playerEsp.desc"] = "Kotak, nama, dan garis untuk pemain.",
 		["feature.ballEsp.name"] = "ESP Bola",
@@ -476,27 +436,24 @@ local STRINGS = {
 		["feature.hitboxView.name"] = "Penampil Hitbox",
 		["feature.hitboxView.desc"] = "Menggambar hitbox gerakan terpilih dengan skala asli.",
 		["feature.hitboxExtender.name"] = "Pelebar Hitbox",
-		["feature.hitboxExtender.desc"] = "Memperbesar hitbox agar lebih mudah menyentuh bola.",
+		["feature.hitboxExtender.desc"] = "Memperbesar hitbox yang dipakai game, jadi bola bisa disentuh dari lebih jauh.",
 		["feature.airRotate.name"] = "Rotasi Udara",
 		["feature.airRotate.desc"] = "Menjaga rotasi tetap aktif saat melayang.",
 		["feature.protection.name"] = "Perlindungan",
 		["feature.protection.desc"] = "Mode aman, perisai kick, dan unload darurat lewat tombol End.",
-		["feature.maxServe.name"] = "Servis Maksimal",
-		["feature.maxServe.desc"] = "Memaksa servis 0.95. Z menembak satu.",
+		["feature.antiAfk.name"] = "Anti AFK",
+		["feature.antiAfk.desc"] = "Mereset timer idle supaya tidak ditendang karena tidak bergerak.",
+		["feature.rejoin.name"] = "Rejoin Otomatis",
+		["feature.rejoin.desc"] = "Masuk lagi ke place yang sama saat diminta.",
+		["setting.rejoinNow"] = "Rejoin sekarang",
+		["log.rejoining"] = "Masuk lagi ke place.",
+		["log.rejoinFail"] = "Rejoin gagal.",
 		["setting.multiplier"] = "Pengali",
 		["setting.multiplierDesc"] = "1.0 memakai kecepatan bawaan.",
-		["setting.charge"] = "Charge",
-		["setting.chargeDesc"] = "1.0 adalah charge maksimum game.",
-		["setting.dropAngle"] = "Sudut turun",
-		["setting.dropAngleDesc"] = "Kemiringan ke bawah dalam derajat; 0 membidik datar ke lapangan.",
-		["setting.powerPercent"] = "Kekuatan servis %",
-		["setting.powerPercentDesc"] = "Dikirim 0.01-0.98. Di atas 0.98 servis batal.",
 		["setting.scale"] = "Skala hitbox",
 		["setting.scaleDesc"] = "0.10 sama dengan ukuran hitbox saat bermain.",
 		["setting.preview"] = "Pratinjau",
 		["setting.previewDesc"] = "Otomatis mengikuti gerakan terakhir.",
-		["setting.tiltStrength"] = "Kekuatan putaran",
-		["setting.tiltStrengthDesc"] = "Besar putaran A/D pada spike.",
 		["setting.size"] = "Pengali ukuran",
 		["setting.sizeDesc"] = "Menskalakan tiap hitbox dari ukuran aslinya.",
 		["setting.move"] = "Gerakan",
@@ -517,6 +474,8 @@ local STRINGS = {
 		["setting.blockReachDesc"] = "Seberapa jauh ke samping bola datang masih terdeteksi. Stud.",
 		["setting.blockWindow"] = "Jendela pemicu",
 		["setting.blockWindowDesc"] = "Detik sebelum bola mencapai net untuk menekan block.",
+		["setting.blockJump"] = "Lompat dulu",
+		["setting.blockJumpDesc"] = "Melompat saat spike dekat supaya block dalam posisi melayang.",
 		["setting.safeMode"] = "Mode aman",
 		["setting.safeModeDesc"] = "Membatasi pengali tenaga, kecepatan, dan lompat ke batas aman.",
 		["setting.kickShield"] = "Perisai kick",
@@ -529,9 +488,6 @@ local STRINGS = {
 		["setting.facingDesc"] = "Menarik garis ke arah pandang tiap pemain.",
 		["setting.predict"] = "Prediksi jatuh",
 		["setting.predictDesc"] = "Memakai kecepatan dan gravitasi; tabrakan bisa mengubahnya.",
-		["setting.zHotkey"] = "Hotkey Z",
-		["setting.zHotkeyDesc"] = "Tekan Z untuk melakukan servis.",
-		["setting.serveNow"] = "Servis sekarang",
 		["move.all"] = "Semua",
 		["move.spike"] = "Spike",
 		["move.dive"] = "Dive",
@@ -4067,6 +4023,52 @@ local core = (function()
 		movementState.appliedJumpHeight = nil
 	end
 
+	-- The server sends the ball along the character's replicated facing, so the
+	-- only working aim control is turning the character. AutoRotate is disabled
+	-- while locked or it fights the RenderStep write and the hit lands sideways.
+	local facingLock = { connection = nil, humanoid = nil }
+
+	local function stopFacingLock()
+		if facingLock.connection then
+			facingLock.connection:Disconnect()
+			facingLock.connection = nil
+		end
+		if facingLock.humanoid then
+			pcall(function()
+				facingLock.humanoid.AutoRotate = true
+			end)
+			facingLock.humanoid = nil
+		end
+	end
+
+	local function startFacingLock()
+		stopFacingLock()
+		facingLock.connection = RunService.RenderStepped:Connect(function(delta)
+			local character = localPlayer.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			local camera = Workspace.CurrentCamera
+			if not (humanoid and root and camera and humanoid.Health > 0) then
+				return
+			end
+			local look = camera.CFrame.LookVector
+			local flat = Vector3.new(look.X, 0, look.Z)
+			if flat.Magnitude < 0.01 then
+				return
+			end
+			facingLock.humanoid = humanoid
+			humanoid.AutoRotate = false
+			root.CFrame = CFrame.lookAt(root.Position, root.Position + flat.Unit)
+		end)
+	end
+
+	local function setFacingLock(enabled)
+		stopFacingLock()
+		if enabled then
+			startFacingLock()
+		end
+	end
+
 	-- The hitboxes the game actually reads are Assets.HitboxesNew:
 	-- Default.Assemblies.<Move> and BySpecial.<Special>.Assemblies.<Move>.
 	-- Assets.Hitboxes is an unused flat copy, which is why scaling it changed
@@ -4548,96 +4550,12 @@ local core = (function()
 		return netCache
 	end
 
-	local serveScanCooldown = 0
-
-	local function findServeRemote()
-		local cached = App.serveRemote
-		if cached and cached.Parent then
-			return cached
-		end
-		local now = os.clock()
-		if now < serveScanCooldown then
-			return nil
-		end
-		serveScanCooldown = now + 1.5
-
-		-- Known Knit path first, then fall back to any Serve remote under GameService.
-		local direct
-		pcall(function()
-			direct = ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit.Services.GameService.RF.Serve
-		end)
-		if direct and (direct:IsA("RemoteFunction") or direct:IsA("RemoteEvent")) then
-			App.serveRemote = direct
-			return direct
-		end
-
-		local packages = ReplicatedStorage:FindFirstChild("Packages")
-		if packages then
-			for _, descendant in ipairs(packages:GetDescendants()) do
-				if descendant.Name == "Serve"
-					and (descendant:IsA("RemoteFunction") or descendant:IsA("RemoteEvent"))
-				then
-					local folder = descendant.Parent
-					local service = folder and folder.Parent
-					if folder and service
-						and folder.Name == "RF"
-						and string.find(service.Name, "GameService", 1, true)
-					then
-						App.serveRemote = descendant
-						return descendant
-					end
-				end
-			end
-		end
-		for _, descendant in ipairs(ReplicatedStorage:GetDescendants()) do
-			if descendant.Name == "Serve"
-				and (descendant:IsA("RemoteFunction") or descendant:IsA("RemoteEvent"))
-				and descendant.Parent
-				and descendant.Parent.Name == "RF"
-			then
-				App.serveRemote = descendant
-				return descendant
-			end
-		end
-		return nil
-	end
-
-	local servePowerValue
-	local ballHookState = { installed = false, original = nil, internal = false, count = 0, replies = 0, lastMove = nil, lastReply = nil }
-
-	local function fireServe()
-		task.spawn(function()
-			local remote = findServeRemote()
-			if not remote then
-				App:Log(tr("log.maxServeFail"))
-				return
-			end
-			-- Valid serve charge for the button when no feature is on.
-			local power = servePowerValue() or 1
-			local aim = Vector3.new(0, 0, 0)
-			local ok = pcall(function()
-				ballHookState.internal = true
-				if remote:IsA("RemoteFunction") then
-					remote:InvokeServer(aim, power)
-				else
-					remote:FireServer(aim, power)
-				end
-				ballHookState.internal = false
-			end)
-			ballHookState.internal = false
-			App:Log(ok and tr("log.maxServe") or tr("log.maxServeFail"))
-		end)
-	end
-
-	App.maxServeZ = true
-
 	-- The client only ever starts a move through GameController:DoMove. Calling
 	-- it directly is what a real key press ends up doing, so the hitbox, the
-	-- Interact payload, the aim and the charge all match a genuine hit. Doing
-	-- it by tapping a key cannot work when the window is not focused, and that
-	-- is what broke auto hit.
-	-- Names come straight from ReplicatedStorage.Configuration.Actions; Serve is
-	-- not a move, it has its own remote (fireServe below).
+	-- Interact payload and the aim all match a genuine hit. Doing it by tapping
+	-- a key cannot work when the window is not focused, and that is what broke
+	-- auto hit.
+	-- Names come straight from ReplicatedStorage.Configuration.Actions.
 	local MOVE_ACTION = {
 		set = "Set",
 		jumpset = "JumpSet",
@@ -4646,6 +4564,9 @@ local core = (function()
 		block = "Block",
 		dive = "Dive",
 	}
+
+	-- Last move name and time; the hitbox viewer reads them for its "auto" pick.
+	local lastMoveState = { name = nil, at = 0 }
 
 	local gameController
 
@@ -4681,6 +4602,8 @@ local core = (function()
 			ActionName = MOVE_ACTION[action] or action,
 			InputState = Enum.UserInputState.Begin,
 		}
+		lastMoveState.name = string.lower(action)
+		lastMoveState.at = os.clock()
 		-- IsForce skips Orchestrator.prepare's busy flag and move cooldown,
 		-- which is what stopped the second touch of a rally from firing.
 		if force ~= false then
@@ -4704,418 +4627,9 @@ local core = (function()
 		return true, nil
 	end
 
-	-- Ball remotes. Every power feature funnels through one namecall hook so the
-	-- payload is rewritten right before it leaves the client.
-	local lastMoveState = { name = nil, at = 0 }
-	local ballRemoteCache = { interact = nil, hitbox = nil }
-
-	-- Knit keeps every remote under ReplicatedStorage.Packages. The package
-	-- version in _Index changes between game updates, so fall back to a shape
-	-- scan instead of trusting the pinned name.
-	local function scanRemotes(serviceName, remoteName)
-		local root = ReplicatedStorage:FindFirstChild("Packages")
-		if not root then
-			return nil
-		end
-		for _, descendant in ipairs(root:GetDescendants()) do
-			if descendant.Name == remoteName
-				and (descendant:IsA("RemoteFunction") or descendant:IsA("RemoteEvent"))
-			then
-				local folder = descendant.Parent
-				local service = folder and folder.Parent
-				if folder and folder.Name == "RF"
-					and (not serviceName or (service and service.Name == serviceName))
-				then
-					return descendant
-				end
-			end
-		end
-	end
-
-	local function getBallRemote(serviceName, remoteName)
-		local field = remoteName == "Interact" and "interact" or "hitbox"
-		local cached = ballRemoteCache[field]
-		if cached and cached.Parent then
-			return cached
-		end
-		local direct
-		pcall(function()
-			direct = ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit.Services[serviceName].RF[remoteName]
-		end)
-		if direct and (direct:IsA("RemoteFunction") or direct:IsA("RemoteEvent")) then
-			ballRemoteCache[field] = direct
-			return direct
-		end
-		local found = scanRemotes(serviceName, remoteName) or scanRemotes(nil, remoteName)
-		if found then
-			ballRemoteCache[field] = found
-		end
-		return found
-	end
-
-	-- The game reads the spike direction straight from the camera, so keep the
-	-- raw look vector and only bend it downwards by the drop slider.
-	local function getAimVector(dropDegrees)
-		local camera = Workspace.CurrentCamera
-		local look = camera and camera.CFrame.LookVector or Vector3.new(0, 0, -1)
-		local drop = math.tan(math.rad(math.clamp(dropDegrees or 0, 0, 70)))
-		local aimed = Vector3.new(look.X, look.Y - drop, look.Z)
-		if aimed.Magnitude < 0.01 then
-			return Vector3.new(0, -1, 0)
-		end
-		return aimed.Unit
-	end
-
-	local function copyPayload(payload)
-		local copy = {}
-		for key, value in pairs(payload) do
-			copy[key] = value
-		end
-		return copy
-	end
-
-	-- The game reads TiltDirection as (±1, 1, 0); A/D picks the curve direction.
-	local function tiltFromInput(strength)
-		local left = UserInputService:IsKeyDown(Enum.KeyCode.A)
-		local right = UserInputService:IsKeyDown(Enum.KeyCode.D)
-		if left == right then
-			return nil
-		end
-		return Vector3.new((left and 1 or -1) * strength, 1, 0)
-	end
-
-	local function rewriteInteract(payload)
-		if type(payload) ~= "table" or type(payload.Move) ~= "string" then
-			return nil
-		end
-		local move = payload.Move
-		lastMoveState.name = string.lower(move)
-		lastMoveState.at = os.clock()
-		local camera = Workspace.CurrentCamera
-		local look = camera and camera.CFrame.LookVector
-		local up = Vector3.new(0, 1, 0)
-		local zero = Vector3.new(0, 0, 0)
-
-		-- Spike keeps the original payload keys (BallId, Key, Timestamp) and only
-		-- swaps the charge/direction fields the server validates. Charge is a
-		-- NumberRange lerp argument, not a 0..1 ratio, so it is passed through
-		-- above 1 on purpose - clamping it was capping every hit at min speed.
-		if move == "Spike" or move == "ServeSpike" then
-			local copy
-			local spike = App.featureById.fastSpike
-			if spike and spike.enabled then
-				copy = copyPayload(payload)
-				copy.Charge = math.max(spike.values.charge or 1, 0.05)
-				-- SpecialCharge and ClientCanRunSpecial stay exactly as the game
-				-- computed them. The server re-checks the special spend, so faking
-				-- those two made it drop the whole hit instead of speeding it up.
-				local drop = spike.values.drop or 0
-				if drop > 0 then
-					copy.LookVector = getAimVector(drop)
-				end
-			end
-			local tilt = App.featureById.tiltPower
-			if tilt and tilt.enabled then
-				local direction = tiltFromInput(tilt.values.strength or 1)
-				if direction then
-					copy = copy or copyPayload(payload)
-					copy.TiltDirection = direction
-				end
-			end
-			return copy
-		end
-
-		-- Sets: charge straight from the slider, straight up, no drift. Charge is
-		-- fed into Set.VerticalVelocity (NumberRange 5..22.05), so values above 1
-		-- extrapolate the range instead of being ignored.
-		if move == "JumpSet" or move == "Set" then
-			local setFeature = App.featureById.setPower
-			if not (setFeature and setFeature.enabled) then
-				return nil
-			end
-			local copy = copyPayload(payload)
-			copy.Charge = math.max(setFeature.values.charge or 1, 0.05)
-			copy.SpecialCharge = 0
-			copy.ClientCanRunSpecial = false
-			copy.TiltDirection = up
-			copy.MoveDirection = zero
-			if look then
-				copy.LookVector = look
-			end
-			return copy
-		end
-
-		-- Bumps use their own slider now. It defaulted to a hardcoded 0, which
-		-- made the feature indistinguishable from a normal bump.
-		if move == "Bump" then
-			local bump = App.featureById.bumpPower
-			if not (bump and bump.enabled) then
-				return nil
-			end
-			local copy = copyPayload(payload)
-			copy.Charge = math.max(bump.values.charge or 1, 0)
-			copy.SpecialCharge = 0
-			copy.ClientCanRunSpecial = false
-			copy.TiltDirection = up
-			copy.MoveDirection = zero
-			if look then
-				copy.LookVector = look
-			end
-			return copy
-		end
-
-		if move == "Block" then
-			local block = App.featureById.blockPower
-			if not (block and block.enabled) then
-				return nil
-			end
-			local copy = copyPayload(payload)
-			copy.Charge = math.max(block.values.charge or 1, 0)
-			copy.SpecialCharge = 0
-			copy.ClientCanRunSpecial = false
-			return copy
-		end
-
-		return nil
-	end
-
-	local function rewriteHitbox(payload)
-		if type(payload) ~= "table" or type(payload.Move) ~= "string" then
-			return nil
-		end
-		local copy
-		if payload.Move == "Bump" then
-			local bump = App.featureById.bumpPower
-			if bump and bump.enabled then
-				copy = copyPayload(payload)
-				copy.Charge = math.max(bump.values.charge or 1, 0)
-			end
-		elseif payload.Move == "Set" or payload.Move == "JumpSet" then
-			local setFeature = App.featureById.setPower
-			if setFeature and setFeature.enabled then
-				copy = copyPayload(payload)
-				copy.Charge = math.max(setFeature.values.charge or 1, 0.05)
-			end
-		elseif payload.Move == "Block" then
-			-- Block is a CreateServerHitbox move, so the charge recorded with the
-			-- key has to match the charge sent with Interact exactly.
-			local block = App.featureById.blockPower
-			if block and block.enabled then
-				copy = copyPayload(payload)
-				copy.Charge = math.max(block.values.charge or 1, 0)
-			end
-		end
-		return copy
-	end
-
-	-- Serve power is the second argument to GameService:Serve. The game itself
-	-- passes a 0..1 charge from the power bar, but the value is used as a
-	-- multiplier on the serve velocity, so values above 1 are left alone
-	-- instead of being clamped - clamping was what made the feature invisible.
-	servePowerValue = function()
-		local percent = App.featureById.servePower
-		if percent and percent.enabled then
-			return math.max((percent.values.percent or 100) / 100, 0.05)
-		end
-		local maxServe = App.featureById.maxServe
-		if maxServe and maxServe.enabled then
-			return 2
-		end
-		return nil
-	end
-
-	local function payloadKeys(tbl)
-		local list = {}
-		for key, value in pairs(tbl) do
-			list[#list + 1] = tostring(key) .. "=" .. typeof(value)
-		end
-		table.sort(list)
-		return table.concat(list, ", ")
-	end
-
-	-- hookmetamethod first. Executors that refuse it still hand out the raw
-	-- metatable, and writing __namecall there intercepts the same calls.
-	local function installNamecall(wrapper)
-		if env.hookMeta then
-			local ok, original = pcall(env.hookMeta, game, "__namecall", wrapper)
-			if ok and type(original) == "function" and original ~= wrapper then
-				return original, "hookmetamethod"
-			end
-		end
-		if env.rawMeta then
-			local okMeta, meta = pcall(env.rawMeta, game)
-			if okMeta and type(meta) == "table" and type(rawget(meta, "__namecall")) == "function" then
-				local previous = rawget(meta, "__namecall")
-				env.setWritable(meta, true)
-				local okWrite = pcall(rawset, meta, "__namecall", wrapper)
-				env.setWritable(meta, false)
-				if okWrite then
-					return previous, "rawmetatable"
-				end
-			end
-		end
-		return nil
-	end
-
-	local function installBallHook(force)
-		if ballHookState.installed then
-			return true
-		end
-		if not force and os.clock() < (ballHookState.retryAt or 0) then
-			return false
-		end
-		local namecall = env.namecall
-		if not namecall then
-			ballHookState.reason = "getnamecallmethod missing"
-			ballHookState.retryAt = os.clock() + 15
-			App:Log(string.format(tr("log.powerFail"), ballHookState.reason))
-			return false
-		end
-		local interact = getBallRemote("BallService", "Interact")
-		local createHitbox = getBallRemote("BallService", "CreateHitbox")
-		local serve = findServeRemote()
-		if not (interact or createHitbox or serve) then
-			ballHookState.reason = "ball remotes not replicated"
-			ballHookState.retryAt = os.clock() + 2
-			if force then
-				App:Log(string.format(tr("log.powerFail"), ballHookState.reason))
-			end
-			return false
-		end
-		local handler = function(self, ...)
-			local original = ballHookState.original
-			if not original or App.dead or ballHookState.internal then
-				return original and original(self, ...)
-			end
-			local method = namecall()
-			if method == "InvokeServer" or method == "FireServer" then
-				-- Remotes can finish replicating after the feature was enabled.
-				if not interact then
-					interact = getBallRemote("BallService", "Interact")
-				end
-				if not createHitbox then
-					createHitbox = getBallRemote("BallService", "CreateHitbox")
-				end
-				if not serve then
-					serve = findServeRemote()
-				end
-				if interact and self == interact then
-					local payload = select(1, ...)
-					if type(payload) == "table" then
-						ballHookState.count = ballHookState.count + 1
-						if not ballHookState.sampled then
-							ballHookState.sampled = true
-							App:Log("Interact: " .. payloadKeys(payload))
-						end
-					end
-					local copy = rewriteInteract(payload)
-					if copy then
-						-- The server answers the RF with a boolean. A false there is
-						-- the difference between "hook is dead" and "server said no",
-						-- so it gets recorded rather than thrown away.
-						local reply = original(self, copy, select(2, ...))
-						ballHookState.lastMove = copy.Move
-						ballHookState.lastReply = reply
-						if ballHookState.replies < 4 then
-							ballHookState.replies = ballHookState.replies + 1
-							App:Log(string.format("Hit %s -> %s", tostring(copy.Move), tostring(reply)))
-						end
-						return reply
-					end
-				elseif createHitbox and self == createHitbox then
-					local copy = rewriteHitbox(select(1, ...))
-					if copy then
-						return original(self, copy, select(2, ...))
-					end
-				elseif serve and self == serve then
-					local power = servePowerValue()
-					if power then
-						local args = table.pack(...)
-						args[2] = power
-						if args.n < 2 then
-							args.n = 2
-						end
-						return original(self, table.unpack(args, 1, args.n))
-					end
-				end
-			end
-			return original(self, ...)
-		end
-
-		-- Plain Luau closure first: the refs install exactly that, and a C
-		-- closure adds a yield hazard on InvokeServer. newcclosure is the
-		-- fallback for executors that insist on one.
-		local variants = { handler }
-		if env.cclosure then
-			local okWrap, wrapped = pcall(env.cclosure, handler)
-			if okWrap and type(wrapped) == "function" then
-				variants[#variants + 1] = wrapped
-			end
-		end
-		local original, strategy
-		for index, variant in ipairs(variants) do
-			original, strategy = installNamecall(variant)
-			if original then
-				strategy = strategy .. (index == 1 and " plain" or " cclosure")
-				break
-			end
-		end
-		if not original then
-			ballHookState.reason = "namecall hook refused"
-			ballHookState.retryAt = os.clock() + 15
-			App:Log(string.format(tr("log.powerFail"), ballHookState.reason))
-			return false
-		end
-		ballHookState.original = original
-		ballHookState.strategy = strategy
-		ballHookState.installed = true
-		ballHookState.reason = nil
-		App.ballHook = ballHookState
-		App:Log(string.format(tr("log.powerOn"), strategy))
-		return true
-	end
-
-	local POWER_FEATURE_IDS = {
-		"fastSpike", "setPower", "bumpPower", "blockPower", "tiltPower", "servePower", "maxServe",
-	}
-
-	local function powerFeatureActive()
-		for _, id in ipairs(POWER_FEATURE_IDS) do
-			local feature = App.featureById[id]
-			if feature and feature.enabled then
-				return true
-			end
-		end
-		return false
-	end
-
-	-- One line report for the Utility tab button; it is the fastest way to see
-	-- why the ball hook refused to install on a given executor.
-	local function powerDiag()
-		local interact = getBallRemote("BallService", "Interact")
-		local hitbox = getBallRemote("BallService", "CreateHitbox")
-		local serve = findServeRemote()
-		local api = table.concat({
-			"hookmetamethod=" .. tostring(env.hookMeta ~= nil),
-			"getnamecallmethod=" .. tostring(env.namecall ~= nil),
-			"newcclosure=" .. tostring(env.cclosure ~= nil),
-			"rawmetatable=" .. tostring(env.rawMeta ~= nil),
-		}, " ")
-		local remotes = table.concat({
-			"interact=" .. (interact and interact:GetFullName() or "nil"),
-			"hitbox=" .. (hitbox and hitbox:GetFullName() or "nil"),
-			"serve=" .. (serve and serve:GetFullName() or "nil"),
-		}, " ")
-		local hook = table.concat({
-			"installed=" .. tostring(ballHookState.installed),
-			"strategy=" .. tostring(ballHookState.strategy),
-			"reason=" .. tostring(ballHookState.reason),
-			"hits=" .. tostring(ballHookState.count),
-			"last=" .. tostring(ballHookState.lastMove) .. ":" .. tostring(ballHookState.lastReply),
-		}, " ")
-		return api .. " | " .. remotes .. " | " .. hook
-	end
-
+	-- Direction is the only ball field the server honours. It reads the
+	-- character's replicated facing, not LookVector, MoveDirection, Charge or the
+	-- Power attribute, so aim is done by turning the character (setFacingLock).
 	-- Drawings used by the visuals tab; degrade when the executor has no Drawing library.
 	local drawingLib = type(Drawing) == "table" and Drawing or nil
 	local drawingReady = drawingLib ~= nil and type(drawingLib.new) == "function"
@@ -5694,13 +5208,9 @@ local core = (function()
 			updateHitboxViewer = updateHitboxViewer,
 			getBall = getBall,
 			getNetFrame = getNetFrame,
-			fireServe = fireServe,
 			doMove = doMove,
 			getGameController = getGameController,
-			installBallHook = installBallHook,
-			powerFeatureActive = powerFeatureActive,
-			powerDiag = powerDiag,
-			ballHookState = ballHookState,
+			setFacingLock = setFacingLock,
 			updatePlayerEsp = updatePlayerEsp,
 			updateBallEsp = updateBallEsp,
 			hidePlayerPool = hidePlayerPool,
@@ -5730,36 +5240,12 @@ end)()
 App.core = core
 
 local function buildFeatures()
-	-- Combat features.
 	do
-	local fastSpike
-	fastSpike = makeFeature(core.combatTab, {
-		id = "fastSpike",
-		nameKey = "feature.fastSpike.name",
-		descKey = "feature.fastSpike.desc",
-		callback = function(enabled)
-			if enabled then
-				core.installBallHook()
-			end
-		end,
-	})
-	fastSpike:AddSlider({
-		id = "charge",
-		nameKey = "setting.charge",
-		descriptionKey = "setting.chargeDesc",
-		min = 0.3,
-		max = 5,
-		step = 0.1,
-		default = 1,
-	})
-	fastSpike:AddSlider({
-		id = "drop",
-		nameKey = "setting.dropAngle",
-		descriptionKey = "setting.dropAngleDesc",
-		min = 0,
-		max = 45,
-		step = 1,
-		default = 0,
+	makeFeature(core.combatTab, {
+		id = "facingLock",
+		nameKey = "feature.facingLock.name",
+		descKey = "feature.facingLock.desc",
+		callback = core.setFacingLock,
 	})
 
 	end
@@ -5848,25 +5334,51 @@ local function buildFeatures()
 
 	end
 	do
-	local servePower
-	servePower = makeFeature(core.combatTab, {
-		id = "servePower",
-		nameKey = "feature.servePower.name",
-		descKey = "feature.servePower.desc",
+	local hitboxExtender = makeFeature(core.combatTab, {
+		id = "hitboxExtender",
+		nameKey = "feature.hitboxExtender.name",
+		descKey = "feature.hitboxExtender.desc",
 		callback = function(enabled)
 			if enabled then
-				core.installBallHook()
+				core.applyHitboxes()
+			else
+				core.restoreHitboxes()
 			end
 		end,
 	})
-	servePower:AddSlider({
-		id = "percent",
-		nameKey = "setting.powerPercent",
-		descriptionKey = "setting.powerPercentDesc",
-		min = 50,
-		max = 300,
-		step = 5,
-		default = 100,
+	hitboxExtender:AddSlider({
+		id = "size",
+		nameKey = "setting.size",
+		descriptionKey = "setting.sizeDesc",
+		min = 1,
+		max = 5,
+		step = 0.1,
+		default = 2,
+		callback = function()
+			if hitboxExtender.enabled then
+				core.applyHitboxes()
+			end
+		end,
+	})
+	hitboxExtender:AddDropdown({
+		id = "move",
+		nameKey = "setting.move",
+		descriptionKey = "setting.moveDesc",
+		default = "all",
+		options = {
+			{ key = "move.all", value = "all" },
+			{ key = "move.spike", value = "spike" },
+			{ key = "move.dive", value = "dive" },
+			{ key = "move.set", value = "set" },
+			{ key = "move.block", value = "block" },
+			{ key = "move.bump", value = "bump" },
+			{ key = "move.serve", value = "serve" },
+		},
+		callback = function()
+			if hitboxExtender.enabled then
+				core.applyHitboxes()
+			end
+		end,
 	})
 
 	end
@@ -5934,32 +5446,11 @@ local function buildFeatures()
 		step = 0.05,
 		default = 0.55,
 	})
-
-	end
-	do
-	local maxServe = makeFeature(core.combatTab, {
-		id = "maxServe",
-		nameKey = "feature.maxServe.name",
-		descKey = "feature.maxServe.desc",
-		callback = function(enabled)
-			if enabled then
-				core.installBallHook()
-			end
-		end,
-	})
-	maxServe:AddCheckbox({
-		id = "zHotkey",
-		nameKey = "setting.zHotkey",
-		descriptionKey = "setting.zHotkeyDesc",
+	autoBlock:AddCheckbox({
+		id = "autoJump",
+		nameKey = "setting.blockJump",
+		descriptionKey = "setting.blockJumpDesc",
 		default = true,
-		callback = function(value)
-			App.maxServeZ = value
-		end,
-	})
-	maxServe:AddButton({
-		id = "serveNow",
-		nameKey = "setting.serveNow",
-		callback = core.fireServe,
 	})
 
 	end
@@ -6070,175 +5561,7 @@ local function buildFeatures()
 		},
 	})
 
-	do
-	local hitboxExtender = makeFeature(core.visualsTab, {
-		id = "hitboxExtender",
-		nameKey = "feature.hitboxExtender.name",
-		descKey = "feature.hitboxExtender.desc",
-		callback = function(enabled)
-			if enabled then
-				core.applyHitboxes()
-			else
-				core.restoreHitboxes()
-			end
-		end,
-	})
-	hitboxExtender:AddSlider({
-		id = "size",
-		nameKey = "setting.size",
-		descriptionKey = "setting.sizeDesc",
-		min = 1,
-		max = 5,
-		step = 0.1,
-		default = 1.6,
-		callback = function()
-			if hitboxExtender.enabled then
-				core.applyHitboxes()
-			end
-		end,
-	})
-	hitboxExtender:AddDropdown({
-		id = "move",
-		nameKey = "setting.move",
-		descriptionKey = "setting.moveDesc",
-		default = "all",
-		options = {
-			{ key = "move.all", value = "all" },
-			{ key = "move.spike", value = "spike" },
-			{ key = "move.dive", value = "dive" },
-			{ key = "move.set", value = "set" },
-			{ key = "move.block", value = "block" },
-			{ key = "move.bump", value = "bump" },
-			{ key = "move.serve", value = "serve" },
-		},
-		callback = function()
-			if hitboxExtender.enabled then
-				core.applyHitboxes()
-			end
-		end,
-	})
-
-	end
 	-- Utility features.
-	do
-	local setPower
-	setPower = makeFeature(core.utilityTab, {
-		id = "setPower",
-		nameKey = "feature.setPower.name",
-		descKey = "feature.setPower.desc",
-		callback = function(enabled)
-			if enabled then
-				core.installBallHook()
-			end
-		end,
-	})
-	setPower:AddSlider({
-		id = "charge",
-		nameKey = "setting.charge",
-		descriptionKey = "setting.chargeDesc",
-		min = 0.2,
-		max = 5,
-		step = 0.1,
-		default = 1,
-	})
-
-	end
-	do
-	local blockPower
-	blockPower = makeFeature(core.utilityTab, {
-		id = "blockPower",
-		nameKey = "feature.blockPower.name",
-		descKey = "feature.blockPower.desc",
-		callback = function(enabled)
-			if enabled then
-				core.installBallHook()
-			end
-		end,
-	})
-	blockPower:AddSlider({
-		id = "charge",
-		nameKey = "setting.charge",
-		descriptionKey = "setting.chargeDesc",
-		min = 0.5,
-		max = 5,
-		step = 0.1,
-		default = 1,
-	})
-
-	end
-	do
-	local bumpPower
-	bumpPower = makeFeature(core.utilityTab, {
-		id = "bumpPower",
-		nameKey = "feature.bumpPower.name",
-		descKey = "feature.bumpPower.desc",
-		callback = function(enabled)
-			if enabled then
-				core.installBallHook()
-			end
-		end,
-	})
-	bumpPower:AddSlider({
-		id = "charge",
-		nameKey = "setting.charge",
-		descriptionKey = "setting.chargeDesc",
-		min = 0,
-		max = 5,
-		step = 0.1,
-		default = 1,
-	})
-
-	end
-	do
-	local tiltPower
-	tiltPower = makeFeature(core.utilityTab, {
-		id = "tiltPower",
-		nameKey = "feature.tiltPower.name",
-		descKey = "feature.tiltPower.desc",
-		callback = function(enabled)
-			if enabled then
-				core.installBallHook()
-			end
-		end,
-	})
-	tiltPower:AddSlider({
-		id = "strength",
-		nameKey = "setting.tiltStrength",
-		descriptionKey = "setting.tiltStrengthDesc",
-		min = 0.5,
-		max = 3,
-		step = 0.1,
-		default = 1,
-	})
-
-	end
-	-- Report button: dumps executor support, remote paths and hook state so a
-	-- failing install can be diagnosed without touching a debugger.
-	do
-	local powerFix = makeFeature(core.utilityTab, {
-		id = "powerDiag",
-		nameKey = "feature.powerDiag.name",
-		descKey = "feature.powerDiag.desc",
-		callback = function(enabled)
-			if enabled then
-				core.installBallHook(true)
-			end
-		end,
-	})
-	powerFix:AddButton({
-		id = "powerReport",
-		nameKey = "setting.powerReport",
-		callback = function()
-			core.installBallHook(true)
-			local report = core.powerDiag()
-			App:Log(report)
-			if env.clipboard then
-				pcall(env.clipboard, report)
-			end
-		end,
-	})
-
-	end
 	do
 	local airRotateConnection
 	local function setAirRotate(enabled)
@@ -6380,6 +5703,61 @@ local function buildFeatures()
 		nameKey = "ui.panic",
 		callback = function()
 			App:Destroy()
+		end,
+	})
+
+	end
+	do
+	local antiAfkConnection
+	local function setAntiAfk(enabled)
+		if antiAfkConnection then
+			antiAfkConnection:Disconnect()
+			antiAfkConnection = nil
+		end
+		if not enabled then
+			return
+		end
+		-- The 20 minute idle kick is client driven; resetting the virtual
+		-- controller's idle state is enough to keep the session alive.
+		local virtualUser
+		pcall(function()
+			virtualUser = game:GetService("VirtualUser")
+		end)
+		local idled = localPlayer and localPlayer.Idled
+		if not (idled and virtualUser) then
+			return
+		end
+		antiAfkConnection = idled:Connect(function()
+			pcall(function()
+				virtualUser:CaptureController()
+				virtualUser:ClickButton2(Vector2.new())
+			end)
+		end)
+	end
+
+	makeFeature(core.utilityTab, {
+		id = "antiAfk",
+		nameKey = "feature.antiAfk.name",
+		descKey = "feature.antiAfk.desc",
+		callback = setAntiAfk,
+	})
+
+	end
+	do
+	local rejoin = makeFeature(core.utilityTab, {
+		id = "rejoin",
+		nameKey = "feature.rejoin.name",
+		descKey = "feature.rejoin.desc",
+	})
+	rejoin:AddButton({
+		id = "rejoinNow",
+		nameKey = "setting.rejoinNow",
+		callback = function()
+			local teleportService = game:GetService("TeleportService")
+			local ok = pcall(function()
+				teleportService:Teleport(game.PlaceId, localPlayer)
+			end)
+			App:Log(ok and tr("log.rejoining") or tr("log.rejoinFail"))
 		end,
 	})
 
@@ -6630,23 +6008,31 @@ local function buildFeatures()
 							move = "set"
 						end
 						state.busy = true
-						-- A rejected hit (server answered false on Interact) has to
-						-- be retried fast; latching it for the full hold made the
-						-- feature skip the ball entirely on a bad angle.
-						if App.ballHook then
-							App.ballHook.lastReply = nil
-						end
 						local ok, err = core.doMove(move)
 						if not ok then
 							-- Executors without Knit access still get the input path.
 							ok = tapForAction(move, airborne)
 						end
-						local reply = App.ballHook and App.ballHook.lastReply
 						state.busy = false
 						if ok then
 							state.ball = ballPart
 							state.at = os.clock()
-							state.gap = reply == false and 0.3 or hold
+							state.gap = hold
+							-- DoMove resolves before the ball starts moving, so a
+							-- whiff can only be told apart a moment later. Only
+							-- then is a quick retry allowed, which keeps a set
+							-- from firing twice on the same ball.
+							local watchPosition = ballPart.Position
+							local watched = ballPart
+							task.delay(0.3, function()
+								if state.ball ~= watched then
+									return
+								end
+								if watched.Parent and (watched.Position - watchPosition).Magnitude < 0.5 then
+									state.gap = 0.3
+									state.at = 0
+								end
+							end)
 						elseif err and state.logged < 3 then
 							state.logged = state.logged + 1
 							App:Log(string.format(tr("log.autoHitFail"), move, tostring(err)))
@@ -6741,26 +6127,34 @@ local function buildFeatures()
 				local ballVelocity = ballPart and getBallVelocity(ballPart) or nil
 				local net = core.getNetFrame()
 				if humanoid and root and ballPart and net and humanoid.Health > 0 then
-					-- Only mid-air; the ground state must actually be Air.
-					if humanoid.FloorMaterial == Enum.Material.Air then
-						local sideSign = (root.Position - net.position):Dot(net.normal) >= 0 and 1 or -1
-						local inward = net.normal * sideSign
-						local ownDepth = (root.Position - net.position):Dot(inward)
-						local zone = feature.values.zone or 22
-						if ownDepth >= -4 and ownDepth <= zone then
-							local eta = evaluateSpike(
-								net,
-								ballPart,
-								ballVelocity,
-								root,
-								feature.values.reach or 14,
-								feature.values.window or 0.55
-							)
-							if eta then
+					local sideSign = (root.Position - net.position):Dot(net.normal) >= 0 and 1 or -1
+					local inward = net.normal * sideSign
+					local ownDepth = (root.Position - net.position):Dot(inward)
+					local zone = feature.values.zone or 22
+					if ownDepth >= -4 and ownDepth <= zone then
+						local eta = evaluateSpike(
+							net,
+							ballPart,
+							ballVelocity,
+							root,
+							feature.values.reach or 14,
+							feature.values.window or 0.55
+						)
+						if eta then
+							local airborne = humanoid.FloorMaterial == Enum.Material.Air
+							local jumpAt = math.max(eta - 0.12, 0)
+							if airborne then
 								autoBlockCooldown = os.clock() + 0.55 + math.random() * 0.15
 								if not core.doMove("block") then
 									sendBlockTap()
 								end
+							elseif feature.values.autoJump and jumpAt <= 0.4 then
+								-- Block only lands while airborne, so a grounded player
+								-- has to leave the floor first; the move fires next tick.
+								pcall(function()
+									humanoid.Jump = true
+								end)
+								autoBlockCooldown = os.clock() + 0.12
 							end
 						end
 					end
@@ -6770,22 +6164,6 @@ local function buildFeatures()
 		end
 	end)
 
-	connect(UserInputService.InputBegan, function(input, gameProcessed)
-		if App.dead or gameProcessed then
-			return
-		end
-		if UserInputService:GetFocusedTextBox() then
-			return
-		end
-		if input.KeyCode == Enum.KeyCode.Z then
-			local feature = App.featureById.maxServe
-			if feature and feature.enabled and App.maxServeZ then
-				core.fireServe()
-			end
-		end
-	end)
-
-	-- Panic unload: restores everything and removes the UI.
 	connect(UserInputService.InputBegan, function(input, gameProcessed)
 		if App.dead or gameProcessed then
 			return
@@ -6815,9 +6193,6 @@ local function buildFeatures()
 					if App.featureById.hitboxExtender and App.featureById.hitboxExtender.enabled then
 						core.applyHitboxes()
 					end
-				end
-				if not core.ballHookState.installed and core.powerFeatureActive() then
-					core.installBallHook()
 				end
 			end
 		end
