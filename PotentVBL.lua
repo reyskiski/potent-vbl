@@ -129,7 +129,7 @@ end
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 -- Constants.
-local VERSION = "1.4.0"
+local VERSION = "1.5.0"
 local CONFIG_FILE = "potent_volleyball_legends.json"
 local TABS = {
 	{ key = "combat", labelKey = "tab.combat", icon = "⚔" },
@@ -262,6 +262,7 @@ local STRINGS = {
 		["log.loadedMemory"] = "Config loaded from memory.",
 		["log.copyUnsupported"] = "Clipboard unavailable.",
 		["log.noDrawing"] = "Drawing library unavailable; visuals disabled.",
+		["log.noBallService"] = "BallService not found; power hooks inactive.",
 		["log.kickUnsupported"] = "Kick shield unsupported by this executor.",
 		["log.safeOff"] = "Safe mode off. High values are now live.",
 		["log.keybinds"] = "VBL keybinds: set %s / dive %s.",
@@ -288,8 +289,12 @@ local STRINGS = {
 		["feature.hitboxView.desc"] = "Draws the selected move hitbox at real scale.",
 		["feature.hitboxExtender.name"] = "Hitbox Extender",
 		["feature.hitboxExtender.desc"] = "Scales the hitbox the game collides with, so contact lands from farther away.",
-		["feature.airRotate.name"] = "Air Rotate",
-		["feature.airRotate.desc"] = "Keeps rotation enabled while airborne.",
+		["feature.powerBoost.name"] = "Hit Power",
+		["feature.powerBoost.desc"] = "Multiplies the charge the server reads for a hit. Above 1.0 overshoots the move's velocity range.",
+		["feature.serveBoost.name"] = "Serve Power",
+		["feature.serveBoost.desc"] = "Replaces the serve charge bar value the server receives.",
+		["feature.specialHit.name"] = "Force Special",
+		["feature.specialHit.desc"] = "Marks every hit as special so the server runs the special variant.",
 		["feature.protection.name"] = "Protection",
 		["feature.protection.desc"] = "Safe mode, kick shield and End-key panic unload.",
 		["feature.antiAfk.name"] = "Anti AFK",
@@ -301,6 +306,14 @@ local STRINGS = {
 		["log.rejoinFail"] = "Rejoin failed.",
 		["setting.multiplier"] = "Multiplier",
 		["setting.multiplierDesc"] = "1.0 keeps the default speed.",
+		["setting.powerDesc"] = "1.0 is the game's own strength. Above 1.0 pushes past the move's velocity range.",
+		["setting.powerMoveDesc"] = "Which move the multiplier applies to.",
+		["setting.charge"] = "Charge",
+		["setting.chargeDesc"] = "Value the server receives instead of the charge bar. 1.0 is a full bar.",
+		["setting.specialCharge"] = "Special charge",
+		["setting.specialChargeDesc"] = "Charge value sent with the forced special.",
+		["setting.airOnly"] = "Only while airborne",
+		["setting.airOnlyDesc"] = "Keeps normal turning on the ground and locks facing only in the air.",
 		["setting.scale"] = "Hitbox scale",
 		["setting.scaleDesc"] = "0.10 matches the hitbox size used in play.",
 		["setting.preview"] = "Preview",
@@ -410,6 +423,7 @@ local STRINGS = {
 		["log.loadedMemory"] = "Config dimuat dari memori.",
 		["log.copyUnsupported"] = "Clipboard tidak tersedia.",
 		["log.noDrawing"] = "Library Drawing tidak tersedia; visual dinonaktifkan.",
+		["log.noBallService"] = "BallService tidak ditemukan; hook kekuatan tidak aktif.",
 		["log.kickUnsupported"] = "Perisai kick tidak didukung executor ini.",
 		["log.autoHitFail"] = "Pukul otomatis %s gagal: %s",
 		["log.safeOff"] = "Mode aman mati. Nilai tinggi sekarang aktif.",
@@ -437,8 +451,12 @@ local STRINGS = {
 		["feature.hitboxView.desc"] = "Menggambar hitbox gerakan terpilih dengan skala asli.",
 		["feature.hitboxExtender.name"] = "Pelebar Hitbox",
 		["feature.hitboxExtender.desc"] = "Memperbesar hitbox yang dipakai game, jadi bola bisa disentuh dari lebih jauh.",
-		["feature.airRotate.name"] = "Rotasi Udara",
-		["feature.airRotate.desc"] = "Menjaga rotasi tetap aktif saat melayang.",
+		["feature.powerBoost.name"] = "Kekuatan Pukulan",
+		["feature.powerBoost.desc"] = "Mengalikan charge yang dibaca server untuk satu pukulan. Di atas 1.0 melewati batas kecepatan move.",
+		["feature.serveBoost.name"] = "Kekuatan Serve",
+		["feature.serveBoost.desc"] = "Mengganti nilai bar charge serve yang dikirim ke server.",
+		["feature.specialHit.name"] = "Paksa Special",
+		["feature.specialHit.desc"] = "Menandai setiap pukulan sebagai special agar server menjalankan varian special.",
 		["feature.protection.name"] = "Perlindungan",
 		["feature.protection.desc"] = "Mode aman, perisai kick, dan unload darurat lewat tombol End.",
 		["feature.antiAfk.name"] = "Anti AFK",
@@ -450,6 +468,14 @@ local STRINGS = {
 		["log.rejoinFail"] = "Rejoin gagal.",
 		["setting.multiplier"] = "Pengali",
 		["setting.multiplierDesc"] = "1.0 memakai kecepatan bawaan.",
+		["setting.powerDesc"] = "1.0 sama dengan kekuatan bawaan game. Di atas 1.0 melewati batas kecepatan move.",
+		["setting.powerMoveDesc"] = "Move mana yang dikenai pengali.",
+		["setting.charge"] = "Charge",
+		["setting.chargeDesc"] = "Nilai yang diterima server, menggantikan bar charge. 1.0 berarti bar penuh.",
+		["setting.specialCharge"] = "Charge special",
+		["setting.specialChargeDesc"] = "Nilai charge yang ikut dikirim saat special dipaksa.",
+		["setting.airOnly"] = "Hanya saat melayang",
+		["setting.airOnlyDesc"] = "Belok normal di darat, kunci hadap hanya di udara.",
 		["setting.scale"] = "Skala hitbox",
 		["setting.scaleDesc"] = "0.10 sama dengan ukuran hitbox saat bermain.",
 		["setting.preview"] = "Pratinjau",
@@ -4034,16 +4060,20 @@ local core = (function()
 			facingLock.connection = nil
 		end
 		if facingLock.humanoid then
+			-- The game manages AutoRotate itself, so the value from before the
+			-- lock is what gets put back, never a guessed true.
+			local saved = facingLock.savedAutoRotate
 			pcall(function()
-				facingLock.humanoid.AutoRotate = true
+				facingLock.humanoid.AutoRotate = saved == nil and true or saved
 			end)
 			facingLock.humanoid = nil
 		end
+		facingLock.savedAutoRotate = nil
 	end
 
 	local function startFacingLock()
 		stopFacingLock()
-		facingLock.connection = RunService.RenderStepped:Connect(function(delta)
+		facingLock.connection = RunService.RenderStepped:Connect(function()
 			local character = localPlayer.Character
 			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 			local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -4051,12 +4081,26 @@ local core = (function()
 			if not (humanoid and root and camera and humanoid.Health > 0) then
 				return
 			end
+			if facingLock.humanoid ~= humanoid then
+				facingLock.humanoid = humanoid
+				facingLock.savedAutoRotate = humanoid.AutoRotate
+			end
+			-- Air-only mode is the old Air Rotate: on the ground the humanoid is
+			-- left exactly as the game left it, and only the airborne frame is
+			-- forced. FloorMaterial reads Air on this game's soft floor, so the
+			-- humanoid state is what tells the two apart.
+			local feature = App.featureById and App.featureById.facingLock
+			if feature and feature.values.airOnly then
+				local state = humanoid:GetState()
+				if state ~= Enum.HumanoidStateType.Freefall and state ~= Enum.HumanoidStateType.Jumping then
+					return
+				end
+			end
 			local look = camera.CFrame.LookVector
 			local flat = Vector3.new(look.X, 0, look.Z)
 			if flat.Magnitude < 0.01 then
 				return
 			end
-			facingLock.humanoid = humanoid
 			humanoid.AutoRotate = false
 			root.CFrame = CFrame.lookAt(root.Position, root.Position + flat.Unit)
 		end)
@@ -4630,6 +4674,210 @@ local core = (function()
 	-- Direction is the only ball field the server honours. It reads the
 	-- character's replicated facing, not LookVector, MoveDirection, Charge or the
 	-- Power attribute, so aim is done by turning the character (setFacingLock).
+	--
+	-- Strength is different: the ball remote payload carries the hit charge and
+	-- the special flags, and Common.Physics.lerpFromRange applies them with no
+	-- clamp (Min + (Max - Min) * charge). A charge above 1 therefore overshoots
+	-- the move's configured velocity range instead of being cut off.
+	local MOVE_KEYS = {
+		Spike = "spike",
+		ServeSpike = "spike",
+		Set = "set",
+		JumpSet = "set",
+		Bump = "bump",
+		ServeBump = "bump",
+		Block = "block",
+		Dive = "dive",
+	}
+
+	local payloadState = { installed = false, service = nil, originalCreate = nil, originalInteract = nil }
+
+	local function getBallService()
+		local packages = ReplicatedStorage:FindFirstChild("Packages")
+		local knit = packages and packages:FindFirstChild("Knit")
+		if not knit then
+			return nil
+		end
+		local okKnit, loaded = pcall(env.requireSecure, knit)
+		if not okKnit or type(loaded) ~= "table" or type(loaded.GetService) ~= "function" then
+			return nil
+		end
+		local okService, service = pcall(function()
+			return loaded.GetService("BallService")
+		end)
+		if not okService or type(service) ~= "table" then
+			return nil
+		end
+		return service
+	end
+
+	local function powerMultiplier(moveName)
+		local feature = App.featureById and App.featureById.powerBoost
+		if not (feature and feature.enabled) then
+			return nil
+		end
+		local target = feature.values.move or "all"
+		local key = MOVE_KEYS[moveName] or (type(moveName) == "string" and string.lower(moveName))
+		if target ~= "all" and target ~= key then
+			return nil
+		end
+		local multiplier = feature.values.multiplier or 1
+		if App.safeMode then
+			multiplier = math.min(multiplier, SAFE_MULTIPLIER_CAP)
+		end
+		if multiplier == 1 then
+			return nil
+		end
+		return multiplier
+	end
+
+	local function patchPayload(payload)
+		if type(payload) ~= "table" then
+			return
+		end
+		local multiplier = powerMultiplier(payload.Move)
+		if multiplier and type(payload.Charge) == "number" then
+			payload.Charge = payload.Charge * multiplier
+		end
+		local special = App.featureById and App.featureById.specialHit
+		if special and special.enabled then
+			payload.ClientCanRunSpecial = true
+			payload.SpecialCharge = special.values.charge or 1
+		end
+	end
+
+	-- Knit hands back the same BallService table on every call, so replacing the
+	-- fields intercepts the game's own sends without touching __namecall.
+	local function installPayloadHooks()
+		if payloadState.installed then
+			return true
+		end
+		local service = getBallService()
+		if not service then
+			return false
+		end
+		local created, interacted = service.CreateHitbox, service.Interact
+		if type(created) ~= "function" or type(interacted) ~= "function" then
+			return false
+		end
+		payloadState.service = service
+		payloadState.originalCreate = created
+		payloadState.originalInteract = interacted
+		service.CreateHitbox = function(self, payload)
+			pcall(patchPayload, payload)
+			return payloadState.originalCreate(self, payload)
+		end
+		service.Interact = function(self, payload)
+			pcall(patchPayload, payload)
+			return payloadState.originalInteract(self, payload)
+		end
+		payloadState.installed = true
+		return true
+	end
+
+	local function restorePayloadHooks()
+		local service = payloadState.service
+		if service then
+			if payloadState.originalCreate then
+				pcall(function()
+					service.CreateHitbox = payloadState.originalCreate
+				end)
+			end
+			if payloadState.originalInteract then
+				pcall(function()
+					service.Interact = payloadState.originalInteract
+				end)
+			end
+		end
+		payloadState.installed = false
+		payloadState.service = nil
+		payloadState.originalCreate = nil
+		payloadState.originalInteract = nil
+	end
+
+	local function refreshPayloadHooks()
+		local boost = App.featureById and App.featureById.powerBoost
+		local special = App.featureById and App.featureById.specialHit
+		if (boost and boost.enabled) or (special and special.enabled) then
+			if not installPayloadHooks() then
+				App:Log(tr("log.noBallService"))
+			end
+			return
+		end
+		restorePayloadHooks()
+	end
+
+	-- Serve strength is the one power number the client fully owns: Toss sends
+	-- Components.Power:get() straight into GameService:Serve(direction, power).
+	local serveState = { installed = false, table = nil, original = nil, power = nil }
+
+	local function installServeHook()
+		if serveState.installed then
+			return true
+		end
+		local replicatedFirst = game:GetService("ReplicatedFirst")
+		local controllers = replicatedFirst:FindFirstChild("Controllers")
+		local gameController = controllers and controllers:FindFirstChild("GameController")
+		local components = gameController and gameController:FindFirstChild("Components")
+		if not components then
+			return false
+		end
+		local okComponents, loaded = pcall(env.requireSecure, components)
+		if not okComponents or type(loaded) ~= "table" or type(loaded.Power) ~= "table" then
+			return false
+		end
+		local power = loaded.Power
+		-- The original is captured once and kept: re-installing must never wrap
+		-- the wrapper, or the getter would call itself forever.
+		if serveState.original and serveState.table == power then
+			power.get = function(self, ...)
+				if serveState.power then
+					return serveState.power
+				end
+				return serveState.original(self, ...)
+			end
+			serveState.installed = true
+			return true
+		end
+		local original = power.get
+		if type(original) ~= "function" then
+			return false
+		end
+		serveState.table = power
+		serveState.original = original
+		power.get = function(self, ...)
+			if serveState.power then
+				return serveState.power
+			end
+			return original(self, ...)
+		end
+		serveState.installed = true
+		return true
+	end
+
+	local function restoreServeHook()
+		if serveState.table and serveState.original then
+			pcall(function()
+				serveState.table.get = serveState.original
+			end)
+		end
+		serveState.power = nil
+		serveState.installed = false
+	end
+
+	local function setServePower(value)
+		if value then
+			serveState.power = value
+			if not installServeHook() then
+				serveState.power = nil
+				return false
+			end
+			return true
+		end
+		restoreServeHook()
+		return true
+	end
+
 	-- Drawings used by the visuals tab; degrade when the executor has no Drawing library.
 	local drawingLib = type(Drawing) == "table" and Drawing or nil
 	local drawingReady = drawingLib ~= nil and type(drawingLib.new) == "function"
@@ -5211,6 +5459,10 @@ local core = (function()
 			doMove = doMove,
 			getGameController = getGameController,
 			setFacingLock = setFacingLock,
+			refreshPayloadHooks = refreshPayloadHooks,
+			restorePayloadHooks = restorePayloadHooks,
+			applyPayload = patchPayload,
+			setServePower = setServePower,
 			updatePlayerEsp = updatePlayerEsp,
 			updateBallEsp = updateBallEsp,
 			hidePlayerPool = hidePlayerPool,
@@ -5241,11 +5493,17 @@ App.core = core
 
 local function buildFeatures()
 	do
-	makeFeature(core.combatTab, {
+	local facingLock = makeFeature(core.combatTab, {
 		id = "facingLock",
 		nameKey = "feature.facingLock.name",
 		descKey = "feature.facingLock.desc",
 		callback = core.setFacingLock,
+	})
+	facingLock:AddCheckbox({
+		id = "airOnly",
+		nameKey = "setting.airOnly",
+		descriptionKey = "setting.airOnlyDesc",
+		default = false,
 	})
 
 	end
@@ -5379,6 +5637,86 @@ local function buildFeatures()
 				core.applyHitboxes()
 			end
 		end,
+	})
+
+	end
+	do
+	local powerBoost = makeFeature(core.combatTab, {
+		id = "powerBoost",
+		nameKey = "feature.powerBoost.name",
+		descKey = "feature.powerBoost.desc",
+		callback = function()
+			core.refreshPayloadHooks()
+		end,
+	})
+	powerBoost:AddSlider({
+		id = "multiplier",
+		nameKey = "setting.multiplier",
+		descriptionKey = "setting.powerDesc",
+		min = 1,
+		max = 5,
+		step = 0.1,
+		default = 1.5,
+	})
+	powerBoost:AddDropdown({
+		id = "move",
+		nameKey = "setting.move",
+		descriptionKey = "setting.powerMoveDesc",
+		default = "all",
+		options = {
+			{ key = "move.all", value = "all" },
+			{ key = "move.spike", value = "spike" },
+			{ key = "move.set", value = "set" },
+			{ key = "move.bump", value = "bump" },
+			{ key = "move.block", value = "block" },
+			{ key = "move.dive", value = "dive" },
+		},
+	})
+
+	end
+	do
+	local serveBoost
+	serveBoost = makeFeature(core.combatTab, {
+		id = "serveBoost",
+		nameKey = "feature.serveBoost.name",
+		descKey = "feature.serveBoost.desc",
+		callback = function(enabled)
+			core.setServePower(enabled and (serveBoost.values.charge or 1) or nil)
+		end,
+	})
+	serveBoost:AddSlider({
+		id = "charge",
+		nameKey = "setting.charge",
+		descriptionKey = "setting.chargeDesc",
+		min = 0.2,
+		max = 5,
+		step = 0.05,
+		default = 1,
+		callback = function(value)
+			if serveBoost.enabled then
+				core.setServePower(value)
+			end
+		end,
+	})
+
+	end
+	do
+	local specialHit = makeFeature(core.combatTab, {
+		id = "specialHit",
+		nameKey = "feature.specialHit.name",
+		descKey = "feature.specialHit.desc",
+		callback = function()
+			core.refreshPayloadHooks()
+		end,
+	})
+	specialHit:AddSlider({
+		id = "charge",
+		nameKey = "setting.specialCharge",
+		descriptionKey = "setting.specialChargeDesc",
+		min = 1,
+		max = 3,
+		step = 0.05,
+		default = 1,
 	})
 
 	end
@@ -5562,53 +5900,6 @@ local function buildFeatures()
 	})
 
 	-- Utility features.
-	do
-	local airRotateConnection
-	local function setAirRotate(enabled)
-		if airRotateConnection then
-			airRotateConnection:Disconnect()
-			airRotateConnection = nil
-		end
-		if not enabled then
-			return
-		end
-		airRotateConnection = RunService.RenderStepped:Connect(function(delta)
-			local character = localPlayer.Character
-			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-			local root = character and character:FindFirstChild("HumanoidRootPart")
-			if not (humanoid and root and humanoid.Health > 0) then
-				return
-			end
-			humanoid.AutoRotate = true
-			if humanoid.FloorMaterial == Enum.Material.Air then
-				local camera = Workspace.CurrentCamera
-				if camera then
-					local look = camera.CFrame.LookVector
-					local flat = Vector3.new(look.X, 0, look.Z)
-					if flat.Magnitude > 0.01 then
-						local current = root.CFrame
-						local target = CFrame.lookAt(current.Position, current.Position + flat.Unit)
-						root.CFrame = current:Lerp(target, math.clamp(delta * 6, 0, 1))
-					end
-				end
-			end
-		end)
-	end
-	App.unloadHooks[#App.unloadHooks + 1] = function()
-		if airRotateConnection then
-			airRotateConnection:Disconnect()
-			airRotateConnection = nil
-		end
-	end
-
-	makeFeature(core.utilityTab, {
-		id = "airRotate",
-		nameKey = "feature.airRotate.name",
-		descKey = "feature.airRotate.desc",
-		callback = setAirRotate,
-	})
-
-	end
 	-- Protection: safe caps, guarded Kick swallow and panic unload.
 	do
 	local kickShieldState = {}
@@ -5660,6 +5951,11 @@ local function buildFeatures()
 
 	App.unloadHooks[#App.unloadHooks + 1] = function()
 		kickShieldState.kick = false
+	end
+
+	App.unloadHooks[#App.unloadHooks + 1] = function()
+		core.setServePower(nil)
+		core.restorePayloadHooks()
 	end
 
 	local protection = makeFeature(core.utilityTab, {
