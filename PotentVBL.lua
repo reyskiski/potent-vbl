@@ -129,7 +129,7 @@ end
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 -- Constants.
-local VERSION = "1.2.9"
+local VERSION = "1.3.0"
 local CONFIG_FILE = "potent_volleyball_legends.json"
 local TABS = {
 	{ key = "combat", labelKey = "tab.combat", icon = "⚔" },
@@ -267,6 +267,7 @@ local STRINGS = {
 		["log.kickUnsupported"] = "Kick shield unsupported by this executor.",
 		["log.powerFail"] = "Power hook failed: %s",
 		["log.powerOn"] = "Power hook active (%s).",
+		["log.autoHitFail"] = "Auto hit %s failed: %s",
 		["log.safeOff"] = "Safe mode off. High values are now live.",
 		["log.keybinds"] = "VBL keybinds: set %s / dive %s.",
 		["ui.panic"] = "Panic unload",
@@ -292,9 +293,9 @@ local STRINGS = {
 		["feature.powerDiag.desc"] = "Installs the ball hook and logs why it fails.",
 		["setting.powerReport"] = "Report",
 		["feature.autoHit.name"] = "Auto Hit",
-		["feature.autoHit.desc"] = "Clicks when the ball is within range.",
+		["feature.autoHit.desc"] = "Runs the game's own move for you when the ball is within range.",
 		["feature.autoBlock.name"] = "Auto Block",
-		["feature.autoBlock.desc"] = "Presses Q when an enemy spike comes at you while you are airborne near the net.",
+		["feature.autoBlock.desc"] = "Blocks when an enemy spike is about to cross the net while you are airborne near it.",
 		["feature.playerEsp.name"] = "Player ESP",
 		["feature.playerEsp.desc"] = "Boxes, names and tracers for players.",
 		["feature.ballEsp.name"] = "Ball ESP",
@@ -437,6 +438,7 @@ local STRINGS = {
 		["log.kickUnsupported"] = "Perisai kick tidak didukung executor ini.",
 		["log.powerFail"] = "Hook power gagal: %s",
 		["log.powerOn"] = "Hook power aktif (%s).",
+		["log.autoHitFail"] = "Pukul otomatis %s gagal: %s",
 		["log.safeOff"] = "Mode aman mati. Nilai tinggi sekarang aktif.",
 		["log.keybinds"] = "Keybind VBL: set %s / dive %s.",
 		["ui.panic"] = "Unload darurat",
@@ -462,9 +464,9 @@ local STRINGS = {
 		["feature.powerDiag.desc"] = "Memasang hook bola dan mencatat penyebab gagalnya.",
 		["setting.powerReport"] = "Laporan",
 		["feature.autoHit.name"] = "Pukul Otomatis",
-		["feature.autoHit.desc"] = "Klik otomatis saat bola dalam jangkauan.",
+		["feature.autoHit.desc"] = "Menjalankan move resmi game saat bola dalam jangkauan.",
 		["feature.autoBlock.name"] = "Block Otomatis",
-		["feature.autoBlock.desc"] = "Menekan Q saat spike musuh mengarah ke kamu dan kamu sedang melayang dekat net.",
+		["feature.autoBlock.desc"] = "Block saat spike musuh mau melewati net dan kamu melayang dekat net.",
 		["feature.playerEsp.name"] = "ESP Pemain",
 		["feature.playerEsp.desc"] = "Kotak, nama, dan garis untuk pemain.",
 		["feature.ballEsp.name"] = "ESP Bola",
@@ -4391,8 +4393,49 @@ local core = (function()
 	-- viewer draws projected wireframes instead, updated every frame.
 	local updateHitboxViewer
 
-	-- Ball lookup and serve remote.
+	-- Ball lookup and serve remote. The game tags every live ball, so the tag
+	-- scan runs first; the CLIENT_BALL_ name scan is the fallback for the
+	-- training court, where the tag list can lag a respawn by a frame.
+	local collectionService = game:GetService("CollectionService")
+
 	local function getBall()
+		local okTag, tagged = pcall(function()
+			return collectionService:GetTagged("Ball")
+		end)
+		local bestObject, bestPart, bestDistance
+		local root
+		local character = localPlayer.Character
+		if character then
+			root = character:FindFirstChild("HumanoidRootPart")
+		end
+		local function consider(object)
+			if not object.Parent then
+				return
+			end
+			local primary
+			if object:IsA("BasePart") then
+				primary = object
+			else
+				primary = object.PrimaryPart or object:FindFirstChildWhichIsA("BasePart")
+			end
+			if not primary then
+				return
+			end
+			-- The tag list can hold a ball from the previous point for a frame.
+			-- Picking the nearest one keeps auto hit from swinging at the corpse.
+			local distance = root and (primary.Position - root.Position).Magnitude or 0
+			if not bestPart or distance < bestDistance then
+				bestObject, bestPart, bestDistance = object, primary, distance
+			end
+		end
+		if okTag and type(tagged) == "table" then
+			for _, object in ipairs(tagged) do
+				consider(object)
+			end
+		end
+		if bestPart then
+			return bestObject, bestPart
+		end
 		for _, object in ipairs(Workspace:GetChildren()) do
 			if string.find(object.Name, "CLIENT_BALL_", 1, true) == 1 then
 				if object:IsA("BasePart") then
@@ -4587,6 +4630,79 @@ local core = (function()
 	end
 
 	App.maxServeZ = true
+
+	-- The client only ever starts a move through GameController:DoMove. Calling
+	-- it directly is what a real key press ends up doing, so the hitbox, the
+	-- Interact payload, the aim and the charge all match a genuine hit. Doing
+	-- it by tapping a key cannot work when the window is not focused, and that
+	-- is what broke auto hit.
+	-- Names come straight from ReplicatedStorage.Configuration.Actions; Serve is
+	-- not a move, it has its own remote (fireServe below).
+	local MOVE_ACTION = {
+		set = "Set",
+		jumpset = "JumpSet",
+		spike = "Spike",
+		bump = "Bump",
+		block = "Block",
+		dive = "Dive",
+	}
+
+	local gameController
+
+	local function getGameController()
+		if gameController then
+			return gameController
+		end
+		local packages = ReplicatedStorage:FindFirstChild("Packages")
+		local knit = packages and packages:FindFirstChild("Knit")
+		if not knit then
+			return nil
+		end
+		local okKnit, loaded = pcall(env.requireSecure, knit)
+		if not okKnit or type(loaded) ~= "table" or type(loaded.GetController) ~= "function" then
+			return nil
+		end
+		local okController, controller = pcall(function()
+			return loaded.GetController("GameController")
+		end)
+		if not okController or not controller then
+			return nil
+		end
+		gameController = controller
+		return controller
+	end
+
+	local function doMove(action, force)
+		local controller = getGameController()
+		if not controller then
+			return false, "no controller"
+		end
+		local request = {
+			ActionName = MOVE_ACTION[action] or action,
+			InputState = Enum.UserInputState.Begin,
+		}
+		-- IsForce skips Orchestrator.prepare's busy flag and move cooldown,
+		-- which is what stopped the second touch of a rally from firing.
+		if force ~= false then
+			request.IsForce = true
+		end
+		local okCall, promise = pcall(function()
+			return controller:DoMove(request)
+		end)
+		if not okCall then
+			return false, tostring(promise)
+		end
+		if not promise then
+			return false, "no promise"
+		end
+		local okAwait, value = pcall(function()
+			return promise:await()
+		end)
+		if not okAwait then
+			return false, tostring(value)
+		end
+		return true, nil
+	end
 
 	-- Ball remotes. Every power feature funnels through one namecall hook so the
 	-- payload is rewritten right before it leaves the client.
@@ -5579,6 +5695,8 @@ local core = (function()
 			getBall = getBall,
 			getNetFrame = getNetFrame,
 			fireServe = fireServe,
+			doMove = doMove,
+			getGameController = getGameController,
 			installBallHook = installBallHook,
 			powerFeatureActive = powerFeatureActive,
 			powerDiag = powerDiag,
@@ -5607,6 +5725,9 @@ local core = (function()
 			end,
 		}
 end)()
+
+-- Exposed for the in-game diagnostic panel and for testing from the console.
+App.core = core
 
 local function buildFeatures()
 	-- Combat features.
@@ -6437,12 +6558,47 @@ local function buildFeatures()
 		tapBoundKey("set", Enum.KeyCode.Q)
 	end
 
-	-- Auto hit: exactly one action per ball so a single touch cannot fire twice.
+	-- Auto hit runs the game's own move. One move per ball: the latch clears
+	-- only when the ball changes or the move had time to resolve, so a single
+	-- touch can never fire a second set.
+	local function tapForAction(action, airborne)
+		if action == "set" or action == "block" then
+			if action == "block" and not airborne then
+				return false
+			end
+			sendBlockTap()
+			return true
+		end
+		if action == "dive" then
+			tapBoundKey("dive", Enum.KeyCode.LeftControl)
+			return true
+		end
+		if action == "bump" then
+			if airborne then
+				return false
+			end
+			sendClick()
+			return true
+		end
+		if action == "spike" then
+			if not airborne then
+				return false
+			end
+			sendClick()
+			return true
+		end
+		sendClick()
+		return true
+	end
+
 	task.spawn(function()
-		local state = { ball = nil, at = 0 }
+		local state = { ball = nil, at = 0, gap = 1.4, busy = false, logged = 0 }
 		while not App.dead do
 			local feature = App.featureById.autoHit
-			if feature and feature.enabled and not App.open and not UserInputService:GetFocusedTextBox() then
+			-- The menu being open must not stop hits: gating on App.open is what
+			-- made this feature look dead whenever the UI was up.
+			if feature and feature.enabled and not state.busy
+				and not UserInputService:GetFocusedTextBox() then
 				local _, ballPart = core.getBall()
 				local character = localPlayer.Character
 				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -6451,49 +6607,58 @@ local function buildFeatures()
 					local radius = feature.values.radius or 9
 					local now = os.clock()
 					local action = feature.values.action or "auto"
-					-- Set/Block need a longer latch: one touch must never fire twice.
-					local hold = (action == "set" or action == "block") and 2.2 or 1.15
-					local fresh = state.ball ~= ballPart or now - state.at > hold
+					local hold = (action == "set" or action == "block" or action == "auto") and 1.4 or 0.9
+					local fresh = state.ball ~= ballPart or now - state.at > (state.gap or hold)
 					if fresh and (ballPart.Position - root.Position).Magnitude <= radius then
 						local airborne = humanoid.FloorMaterial == Enum.Material.Air
-						local fired = false
-						if action == "auto" then
-							sendClick()
-							fired = true
-						elseif action == "bump" then
-							if not airborne then
-								sendClick()
-								fired = true
+						local move = action
+						if move == "auto" then
+							move = airborne and "spike" or "set"
+							-- Standing at the net with the ball already over on the
+							-- other side is a block, not an attack.
+							local net = core.getNetFrame()
+							if net then
+								local away = (root.Position - net.position):Dot(net.normal)
+								local sideSign = away >= 0 and 1 or -1
+								local ballDepth = (ballPart.Position - net.position):Dot(net.normal * sideSign)
+								if ballDepth > 0 and math.abs(away) <= 10 then
+									move = "block"
+								end
 							end
-						elseif action == "spike" then
-							if airborne then
-								sendClick()
-								fired = true
-							end
-						elseif action == "set" then
-							sendBlockTap()
-							fired = true
-						elseif action == "block" then
-							if airborne then
-								sendBlockTap()
-								fired = true
-							end
-						elseif action == "dive" then
-							tapBoundKey("dive", Enum.KeyCode.LeftControl)
-							fired = true
 						end
-						if fired then
+						if move == "block" and not airborne then
+							move = "set"
+						end
+						state.busy = true
+						-- A rejected hit (server answered false on Interact) has to
+						-- be retried fast; latching it for the full hold made the
+						-- feature skip the ball entirely on a bad angle.
+						if App.ballHook then
+							App.ballHook.lastReply = nil
+						end
+						local ok, err = core.doMove(move)
+						if not ok then
+							-- Executors without Knit access still get the input path.
+							ok = tapForAction(move, airborne)
+						end
+						local reply = App.ballHook and App.ballHook.lastReply
+						state.busy = false
+						if ok then
 							state.ball = ballPart
-							state.at = now
+							state.at = os.clock()
+							state.gap = reply == false and 0.3 or hold
+						elseif err and state.logged < 3 then
+							state.logged = state.logged + 1
+							App:Log(string.format(tr("log.autoHitFail"), move, tostring(err)))
 						end
 					end
 				end
 			end
-			task.wait(0.035 + math.random() * 0.02)
+			task.wait(0.04 + math.random() * 0.02)
 		end
 	end)
 
-	-- Auto block: taps Q when an enemy spike is about to cross the net while we are airborne near it.
+	-- Auto block: blocks once when an enemy spike is about to cross the net.
 
 	-- Resolve the incoming spike against the net plane. Returns ETA and crossing point when blockable.
 	local ballTrack = { part = nil, position = nil, time = 0 }
@@ -6567,7 +6732,6 @@ local function buildFeatures()
 		while not App.dead do
 			local feature = App.featureById.autoBlock
 			if feature and feature.enabled
-				and not App.open
 				and os.clock() >= autoBlockCooldown
 				and not UserInputService:GetFocusedTextBox() then
 				local character = localPlayer.Character
@@ -6594,7 +6758,9 @@ local function buildFeatures()
 							)
 							if eta then
 								autoBlockCooldown = os.clock() + 0.55 + math.random() * 0.15
-								sendBlockTap()
+								if not core.doMove("block") then
+									sendBlockTap()
+								end
 							end
 						end
 					end
